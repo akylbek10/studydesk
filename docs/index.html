@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Study Desk: your INTO foundation year, organised</title>
+<meta name="description" content="A free study app for INTO foundation students, for Mac and Windows. Your course files, timetable, homework and an AI tutor in one place.">
+<style>
+  :root { --paper: #f7f6f3; --surface: #fff; --ink: #1c1b19; --ink-2: #55524c; --ink-3: #8a867e; --rule: #e4e1da;
+          --accent: #2f5bd3; --accent-ink: #fff; --r: 14px; color-scheme: light dark; }
+  @media (prefers-color-scheme: dark) {
+    :root { --paper: #141413; --surface: #1d1d1b; --ink: #f1efe9; --ink-2: #b9b5ac; --ink-3: #8a867e; --rule: #2e2d2a;
+            --accent: #7c9cff; --accent-ink: #0d1330; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--paper); color: var(--ink); font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 56px 22px 72px; }
+  .lang { display: flex; gap: 6px; justify-content: flex-end; margin-bottom: 28px; }
+  .lang button { font: inherit; font-size: 14px; border: 1px solid var(--rule); background: transparent; color: var(--ink-2);
+                 border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+  .lang button[aria-pressed="true"] { background: var(--ink); color: var(--paper); border-color: var(--ink); }
+  h1 { font-size: clamp(34px, 6vw, 52px); line-height: 1.05; letter-spacing: -0.02em; margin: 0 0 14px; }
+  .lede { font-size: 19px; color: var(--ink-2); margin: 0 0 32px; max-width: 58ch; }
+  .get { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 10px; }
+  .btn { display: inline-flex; flex-direction: column; text-decoration: none; border-radius: var(--r); padding: 14px 22px;
+         border: 1px solid var(--rule); background: var(--surface); color: var(--ink); min-width: 220px; }
+  .btn b { font-size: 18px; }
+  .btn span { font-size: 13px; color: var(--ink-3); }
+  .btn.main { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  .btn.main span { color: inherit; opacity: .8; }
+  .btn:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  .small { font-size: 14px; color: var(--ink-3); }
+  section { margin-top: 48px; }
+  h2 { font-size: 22px; margin: 0 0 14px; }
+  ol { padding-left: 22px; margin: 0; display: grid; gap: 10px; }
+  .card { background: var(--surface); border: 1px solid var(--rule); border-radius: var(--r); padding: 20px 22px; }
+  .cards { display: grid; gap: 14px; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); }
+  .cards p { margin: 4px 0 0; color: var(--ink-2); font-size: 15px; }
+  img { max-width: 100%; height: auto; border-radius: 10px; margin-top: 14px; }
+  .note { font-size: 15px; color: var(--ink-2); }
+  [hidden] { display: none !important; }
+  footer { margin-top: 56px; font-size: 13px; color: var(--ink-3); }
+</style>
+</head>
+<body>
+<main>
+  <div class="lang" role="group" aria-label="Language">
+    <button type="button" data-lang="en" aria-pressed="true">English</button>
+    <button type="button" data-lang="ru" aria-pressed="false">Русский</button>
+  </div>
+
+  <!-- ===================== English ===================== -->
+  <div data-show="en">
+    <h1>Study Desk</h1>
+    <p class="lede">A free study app for INTO foundation students. It brings your IntoStudy files, Compass timetable and homework, teachers' emails and an AI tutor together, and plans your programme week by week.</p>
+    <div class="get">
+      <a class="btn" data-os="mac" href="https://github.com/akylbek10/studydesk/releases/latest/download/Study-Desk-Mac.zip"><b>Download for Mac</b><span>macOS 12 or newer · Intel or Apple silicon</span></a>
+      <a class="btn" data-os="win" href="https://github.com/akylbek10/studydesk/releases/latest/download/Study-Desk-Windows.zip"><b>Download for Windows</b><span>Windows 10 or 11 · beta</span></a>
+    </div>
+    <p class="small">Free. Updates arrive inside the app by themselves. <span class="ver"></span></p>
+
+    <section>
+      <h2>Install</h2>
+      <div class="card" data-steps="mac">
+        <ol>
+          <li>Open the downloaded zip and drag <b>Study Desk</b> into <b>Applications</b>.</li>
+          <li>Open it. The first time, macOS stops it because it isn't from the App Store: click <b>Done</b>, open <b>System Settings → Privacy &amp; Security</b>, scroll down and click <b>Open Anyway</b>. Only once.</li>
+          <li>Wait a few minutes: the setup guide opens in your browser. Follow its five steps.</li>
+        </ol>
+        <img src="open-anyway.svg" alt="Click Done, then System Settings, Privacy and Security, Open Anyway">
+      </div>
+      <div class="card" data-steps="win">
+        <ol>
+          <li>Right-click the downloaded zip → <b>Extract All…</b></li>
+          <li>In the extracted folder, double-click <b>Study Desk</b>. If Windows says “Windows protected your PC”, click <b>More info → Run anyway</b>. Only once.</li>
+          <li>Wait a few minutes: the setup guide opens in your browser. Later, open Study Desk from the Start menu.</li>
+        </ol>
+      </div>
+    </section>
+
+    <section>
+      <h2>What it does</h2>
+      <div class="cards">
+        <div class="card"><b>All your files</b><p>Downloads new slides, worksheets and past papers from IntoStudy, OneDrive and teachers' emails, and puts each under its topic and week.</p></div>
+        <div class="card"><b>Your week</b><p>Timetable, class news and homework from Compass, with deadlines in one list.</p></div>
+        <div class="card"><b>A tutor for every topic</b><p>Lessons, practice tests, flashcards, mock exams from your own past papers, and review notes.</p></div>
+        <div class="card"><b>Your AI, your choice</b><p>Free Gemini with a Google account, or your Claude, ChatGPT or Kimi subscription.</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>You'll need</h2>
+      <p class="note">Internet, your university Microsoft account, Google Chrome (for Compass), and a Google account or another AI. Study Desk runs on your own computer: your files and notes stay there, and it never sees your passwords (you sign in to each service yourself).</p>
+    </section>
+
+    <footer>Made by a student. Not an official app of INTO or any university.</footer>
+  </div>
+
+  <!-- ===================== Русский ===================== -->
+  <div data-show="ru" hidden>
+    <h1>Study Desk</h1>
+    <p class="lede">Бесплатное приложение для учёбы студентов INTO. Собирает файлы из IntoStudy, расписание и домашку из Compass, письма преподавателей и ИИ-репетитора в одном месте и раскладывает программу по неделям.</p>
+    <div class="get">
+      <a class="btn" data-os="mac" href="https://github.com/akylbek10/studydesk/releases/latest/download/Study-Desk-Mac.zip"><b>Скачать для Mac</b><span>macOS 12 и новее · Intel или Apple silicon</span></a>
+      <a class="btn" data-os="win" href="https://github.com/akylbek10/studydesk/releases/latest/download/Study-Desk-Windows.zip"><b>Скачать для Windows</b><span>Windows 10 или 11 · бета</span></a>
+    </div>
+    <p class="small">Бесплатно. Обновления приходят в само приложение. <span class="ver"></span></p>
+
+    <section>
+      <h2>Установка</h2>
+      <div class="card" data-steps="mac">
+        <ol>
+          <li>Открой скачанный zip и перетащи <b>Study Desk</b> в <b>Программы</b>.</li>
+          <li>Открой его. В первый раз macOS не даст (не из App Store): нажми <b>Готово</b>, открой <b>Системные настройки → Конфиденциальность и безопасность</b>, пролистай вниз и нажми <b>Всё равно открыть</b>. Это один раз.</li>
+          <li>Подожди несколько минут: в браузере откроется помощник настройки. Пройди его пять шагов.</li>
+        </ol>
+        <img src="open-anyway.svg" alt="Готово, затем Системные настройки, Конфиденциальность и безопасность, Всё равно открыть">
+      </div>
+      <div class="card" data-steps="win">
+        <ol>
+          <li>Правой кнопкой по скачанному zip → <b>Извлечь все…</b></li>
+          <li>В распакованной папке дважды нажми <b>Study Desk</b>. Если появится «Windows защитил ваш компьютер»: <b>Подробнее → Выполнить в любом случае</b>. Это один раз.</li>
+          <li>Подожди несколько минут: в браузере откроется помощник настройки. Потом Study Desk открывается из меню «Пуск».</li>
+        </ol>
+      </div>
+    </section>
+
+    <section>
+      <h2>Что умеет</h2>
+      <div class="cards">
+        <div class="card"><b>Все твои файлы</b><p>Скачивает новые слайды, задания и прошлые экзамены из IntoStudy, OneDrive и писем преподавателей и раскладывает по темам и неделям.</p></div>
+        <div class="card"><b>Твоя неделя</b><p>Расписание, новости классов и домашка из Compass, все сроки в одном списке.</p></div>
+        <div class="card"><b>Репетитор по каждой теме</b><p>Уроки, тесты, карточки, пробные экзамены по твоим прошлым работам и конспекты.</p></div>
+        <div class="card"><b>Свой ИИ</b><p>Бесплатный Gemini через Google-аккаунт или подписка Claude, ChatGPT или Kimi.</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h2>Что нужно</h2>
+      <p class="note">Интернет, университетский аккаунт Microsoft, Google Chrome (для Compass) и Google-аккаунт или другой ИИ. Study Desk работает на твоём компьютере: файлы и заметки остаются у тебя, пароли он не видит (в каждый сервис входишь сам).</p>
+    </section>
+
+    <footer>Сделано студентом. Не официальное приложение INTO или университета.</footer>
+  </div>
+</main>
+<script>
+  // Your system's button first and highlighted; its install steps only (both if we can't tell).
+  const ua = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || navigator.userAgent;
+  const os = /win/i.test(ua) ? "win" : /mac/i.test(ua) ? "mac" : "";
+  if (os) {
+    document.querySelectorAll(".get").forEach(g => {
+      const mine = g.querySelector(`[data-os="${os}"]`);
+      mine.classList.add("main");
+      g.prepend(mine);
+    });
+    document.querySelectorAll("[data-steps]").forEach(s => { s.hidden = s.dataset.steps !== os; });
+  }
+  // Language: Russian for Russian-speaking browsers, switchable
+  const setLang = l => {
+    document.documentElement.lang = l;
+    document.querySelectorAll("[data-show]").forEach(d => { d.hidden = d.dataset.show !== l; });
+    document.querySelectorAll("[data-lang]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.lang === l)));
+  };
+  document.querySelectorAll("[data-lang]").forEach(b => b.addEventListener("click", () => setLang(b.dataset.lang)));
+  if (/^(ru|uk|kk|ky|uz|be)\b/i.test(navigator.language || "")) setLang("ru");
+  // The version number of the latest release (just for show; the links work without it)
+  fetch("https://api.github.com/repos/akylbek10/studydesk/releases/latest").then(r => r.ok ? r.json() : null)
+    .then(r => { if (r && r.tag_name) document.querySelectorAll(".ver").forEach(s => { s.textContent = `Version ${r.tag_name.replace(/^v/, "")}.`; }); })
+    .catch(() => {});
+</script>
+</body>
+</html>

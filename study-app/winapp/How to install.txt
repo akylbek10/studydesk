@@ -1,0 +1,53 @@
+STUDY DESK FOR WINDOWS: HOW TO INSTALL
+(по-русски ниже)
+
+Study Desk is a free study app for INTO foundation students. It runs on your own computer:
+your files, progress and notes stay on it. It is made by a student and is not an official
+INTO app.
+
+1. Unzip first: right-click the zip -> "Extract All...". (Opening it straight from the zip
+   doesn't work.)
+2. In the extracted folder, double-click "Study Desk" (Study Desk.cmd).
+   If Windows says "Windows protected your PC", click "More info" -> "Run anyway".
+   Study Desk isn't signed with a paid certificate; this happens only once.
+3. A window shows the setup and closes by itself (the first time takes a few minutes).
+   Then the setup guide opens in your browser. Follow its five steps: your name and INTO
+   centre, the AI, IntoStudy, Compass, your programme. You sign in to each service
+   yourself; Study Desk never sees your passwords.
+
+You need: Windows 10 or 11, internet, your university Microsoft account, Google Chrome
+(for Compass), and an AI: free Gemini with a Google account, or your Claude, ChatGPT or
+Kimi subscription, or an API key.
+
+Open Study Desk again any time from the Start menu. It also starts by itself when you
+sign in to Windows. You can delete the extracted folder after the first start.
+Update: Settings -> Check for updates, or unzip a newer Study Desk you were given and
+double-click it the same way (your data stays).
+Download again or share it: https://akylbek10.github.io/studydesk
+Remove: Settings -> Remove Study Desk.
+
+--------------------------------------------------------------------------------------
+
+STUDY DESK ДЛЯ WINDOWS: КАК УСТАНОВИТЬ
+
+Study Desk: бесплатное приложение для учёбы студентов INTO. Работает на твоём компьютере:
+файлы, прогресс и заметки остаются на нём. Его сделал студент, это не официальное
+приложение INTO.
+
+1. Сначала распакуй: правой кнопкой по zip -> "Извлечь все...". (Прямо из zip не работает.)
+2. В распакованной папке дважды нажми "Study Desk" (Study Desk.cmd).
+   Если появится "Windows защитил ваш компьютер": "Подробнее" -> "Выполнить в любом
+   случае". Это один раз.
+3. Окно покажет установку и закроется само (в первый раз несколько минут). Потом в браузере
+   откроется помощник настройки: имя и центр INTO, ИИ, IntoStudy, Compass, программа.
+   Входишь везде сам, пароли Study Desk не видит.
+
+Нужно: Windows 10 или 11, интернет, университетский аккаунт Microsoft, Google Chrome
+(для Compass) и ИИ: бесплатный Gemini через Google-аккаунт, подписка Claude, ChatGPT или
+Kimi, или API-ключ.
+
+Потом Study Desk открывается из меню "Пуск" и сам запускается при входе в Windows.
+Распакованную папку после первого запуска можно удалить.
+Скачать заново или поделиться: https://akylbek10.github.io/studydesk
+Обновить: Настройки -> Check for updates, или распакуй новую версию и запусти так же
+(данные сохранятся). Удалить: Настройки -> Remove Study Desk.

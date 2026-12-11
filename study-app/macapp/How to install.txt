@@ -1,0 +1,49 @@
+STUDY DESK FOR MAC: HOW TO INSTALL
+(по-русски ниже)
+
+Study Desk is a free study app for INTO foundation students. It runs on your own Mac:
+your files, progress and notes stay on this computer. It is made by a student and is
+not an official INTO app.
+
+1. Drag "Study Desk" into your Applications folder.
+2. Open it from Applications. The first time, macOS blocks it because it isn't from the
+   App Store: click "Done", open System Settings -> Privacy & Security, scroll down,
+   click "Open Anyway" and confirm. You do this only once.
+3. Wait a few minutes the first time: Study Desk installs what it needs, then the setup
+   guide opens in your browser. Follow its five steps: your name and INTO centre, the AI,
+   IntoStudy, Compass, your programme. You sign in to each service yourself; Study Desk
+   never sees your passwords.
+
+You need: internet, your university Microsoft account, Google Chrome (for Compass), and
+an AI: free Gemini with a Google account, or your Claude, ChatGPT or Kimi subscription,
+or an API key.
+
+Open Study Desk again any time from Applications. It also starts by itself with your Mac.
+Update: Settings -> Check for updates, or open a newer Study Desk you were given the same
+way (your data stays).
+Download again or share it: https://akylbek10.github.io/studydesk
+Remove: Settings -> Remove Study Desk, then drag the app to the Bin.
+
+--------------------------------------------------------------------------------------
+
+STUDY DESK ДЛЯ MAC: КАК УСТАНОВИТЬ
+
+Study Desk: бесплатное приложение для учёбы студентов INTO. Работает на твоём Mac: файлы,
+прогресс и заметки остаются на компьютере. Его сделал студент, это не официальное
+приложение INTO.
+
+1. Перетащи "Study Desk" в папку "Программы".
+2. Открой его из "Программ". В первый раз macOS не даст открыть (не из App Store): нажми
+   "Готово", открой Системные настройки -> Конфиденциальность и безопасность, пролистай
+   вниз, нажми "Всё равно открыть" и подтверди. Это один раз.
+3. Первый запуск занимает несколько минут, потом в браузере откроется помощник настройки:
+   имя и центр INTO, ИИ, IntoStudy, Compass, программа. Входишь везде сам, пароли Study
+   Desk не видит.
+
+Нужно: интернет, университетский аккаунт Microsoft, Google Chrome (для Compass) и ИИ:
+бесплатный Gemini через Google-аккаунт, подписка Claude, ChatGPT или Kimi, или API-ключ.
+
+Скачать заново или поделиться: https://akylbek10.github.io/studydesk
+Обновить: Настройки -> Check for updates, или открой новую версию Study Desk так же
+(данные сохранятся). Удалить: Настройки -> Remove Study Desk, потом перетащи приложение
+в Корзину.
