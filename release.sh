@@ -22,7 +22,7 @@ MAC="study-app/dist/Study-Desk-$VERSION.zip"
 WIN="study-app/dist/Study-Desk-$VERSION-windows.zip"
 [[ -f "$MAC" && -f "$WIN" ]] || { echo "A build failed: no $MAC or $WIN."; exit 1; }
 # nothing personal may leave this computer
-bad=$(git grep -l -i -E "@gmail\.com|SUPABASE_SERVICE_KEY=|GEMINI_API_KEY=AI|AI_API_KEY=" -- . ':!release.sh' || true)
+bad=$(git grep -l -E "@gmail\.com|SUPABASE_SERVICE_KEY=|^(GEMINI|AI)_API_KEY=\S|AIza[0-9A-Za-z_-]{30}" -- . ':!release.sh' || true)   # .env lines, real keys
 [[ -z "$bad" ]] || { echo "Stopped: something personal in:\n$bad"; exit 1; }
 git add -A
 git diff --cached --quiet || git commit -m "Study Desk $VERSION: $NOTES" -m "Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>"
