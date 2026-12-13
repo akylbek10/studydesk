@@ -35,6 +35,7 @@ import centre
 import cloud
 import desktop
 import paths
+import repetition as REP
 
 if desktop.WINDOWS:
     os.environ.setdefault("PYTHONUTF8", "1")          # the scripts it starts read and write UTF-8 too, not cp1252
@@ -294,7 +295,10 @@ def topic_files(tid, shared=True):
 
 def topic_material(tid, limit=MAX_CONTEXT_CHARS):
     parts, total = [], 0
+    kept = rep_reserved_files()                 # past papers kept for the final: the AI doesn't read them
     for f in topic_files(tid):
+        if f in kept:
+            continue
         try:
             text = re.sub(r"\n{3,}", "\n\n", (TEXT / f).read_text(errors="ignore")).strip()
         except OSError:                   # removed by a sync since the file list was read
@@ -1704,7 +1708,7 @@ def with_figures(items):
 QUESTION_SCHEMA = {"type": "object", "properties": {"questions": {"type": "array", "items": {
     "type": "object", "properties": {"question": {"type": "string"}, "marks": {"type": "integer"},
                                      "mark_scheme": {"type": "string"}, "source": {"type": "string"},
-                                     "figure": FIGURE},
+                                     "subtopic": {"type": "string"}, "figure": FIGURE},
     "required": ["question", "marks", "mark_scheme"]}}}, "required": ["questions"]}
 MARK_SCHEMA = {"type": "object", "properties": {
     "score": {"type": "number"}, "max_marks": {"type": "number"}, "feedback": {"type": "string"},
@@ -1754,7 +1758,8 @@ def api_state(_):
             "centre": {k: into()[k] for k in ("name", "compass")}, "windows": desktop.WINDOWS,
             "compass": compass_public(),
             "telegram": (DATA / "agent_state.json").exists(), "unread": unread_count(), "onedrive": onedrive_public(), "outlook": outlook_public(),      # the Telegram agent (Hermes) has been used here
-            "due_total": sum(c["due"] <= tdy for c in cards)}
+            "due_total": sum(c["due"] <= tdy for c in cards),
+            "repetition": None if HOSTED else rep_summary()}
 
 
 def api_stats(_):
@@ -1956,6 +1961,7 @@ def assistant_context(current_topic=None):
     ctx = (f"Today is {today()} ({date.today().strftime('%A')}).\n\nWEEKLY CLASS TIMETABLE (no classes during breaks: "
            f"{json.dumps(CONFIG.get('breaks', []))}):\n{tt}\n\nPROGRAMME OVERVIEW (from the student's course files):\n{overview}\n\n"
            f"WHERE THE CLASS IS NOW:\n{week_now_text()}\n\n"
+           f"SPACED REPETITION PLAN (Study Desk's own schedule; don't propose a different one):\n{rep_text()}\n\n"
            f"THE STUDENT'S STANDING (studied = ticked after studying in Gemini; confirmed = passed a check):\n{brief_text()}\n\n"
            f"TOPICS AND THE STUDENT'S PROGRESS:\n" + "\n".join(lines) +
            f"\n\nSTUDY STATISTICS (JSON, saved data only):\n{json.dumps(summary, ensure_ascii=False)}")
@@ -2057,7 +2063,9 @@ def api_insights(_):
     prompt = ("Write a short progress report in Markdown with these sections:\n"
               "### Where you stand\n### Biggest risks before the exams\n### Plan for the next 7 days\n"
               "Make the plan concrete: day by day, naming topics and actions available in the app "
-              "(tutor, practice questions, flashcards). Max ~250 words.\n\n" + assistant_context())
+              "(tutor, practice questions, flashcards, Review). Build it on the SPACED REPETITION PLAN in the data "
+              "(today's review queue and each exam's plan): never propose a different review schedule. "
+              "Max ~250 words.\n\n" + assistant_context())
     answer = gemini([{"role": "user", "parts": [{"text": prompt}]}], system, temperature=0.4)
     with LOCK:
         log_event("insights")
@@ -2151,8 +2159,9 @@ def exam_update(subject, mid, **fields):
 def exam_samples(subject):
     """The subject's real papers, mark schemes and assessment spec: text files, plus scans (no text layer) as PDFs."""
     seen, texts, scans = set(), [], []
+    kept = rep_reserved_files()                 # a paper kept for the final never becomes a model for new mocks
     for f in ALL_FILES:
-        if not f.startswith(subject + "/"):
+        if not f.startswith(subject + "/") or f in kept:
             continue
         name = f.rsplit("/", 1)[-1].removesuffix(".txt")
         if not (SPEC_NAME.search(name) or (PAPER_NAME.search(name) and not PAPER_SKIP.search(name))):
@@ -2309,6 +2318,7 @@ def make_mock(subject, mid, o):
                 print(f"mock mark scheme fix failed: {e}", flush=True)
         paper.update(questions=qs, total=sum(int(q.get("marks") or 0) for q in qs),
                      time_minutes=max(5, int(paper.get("time_minutes") or 0) or 60))
+        mock_topic_ids(paper, tids)
         exam_update(subject, mid, status="ready", step="", paper=paper, samples=names, model=writer,
                     topics=[topic_label(t) for t in tids])
         with LOCK:
@@ -2361,6 +2371,7 @@ def mark_mock(subject, mid, answers, images):
             "marked_at": datetime.now().isoformat(timespec="minutes")})
         with LOCK:
             log_event("exam_marked", None, subject=subject, pct=round(100 * score / max(1, paper["total"])))
+        _quiet(rep_mock_marked, subject, mid)
     except Exception as e:
         print(f"mock marking failed: {type(e).__name__} {e}", flush=True)
         exam_update(subject, mid, status="ready", step="", mark_error=str(e)[:300] or type(e).__name__)
@@ -2458,11 +2469,16 @@ def api_practice_generate(b):
                   "data, case or source extract in the question itself) and an extended 'analyse/evaluate/to what "
                   "extent' question. For each, give a mark scheme listing the points that earn marks and, for longer "
                   "answers, what each mark band needs (knowledge, application, analysis, evaluation), and the name of "
-                  "the material it is modelled on as 'source'.") + figure_rules(tid))
+                  "the material it is modelled on as 'source'.") + figure_rules(tid) + rep_sub_prompt(tid))
     out = gemini([{"role": "user", "parts": [{"text": prompt}]}], system_for(tid), QUESTION_SCHEMA, 0.9)
     with_figures(out.get("questions", []))
     with LOCK:
         log_event("practice_generate", tid, count=len(out.get("questions", [])))
+        subs = rep_sub_ids(tid)
+        stored = rep_bank_add(tid, None, [{**q, "type": "written", "sid": q.get("subtopic") if q.get("subtopic") in subs else None}
+                                          for q in out.get("questions", [])], "practice")
+        for q, s in zip(out.get("questions", []), stored):
+            q["id"] = s["id"]
     return out
 
 
@@ -2483,6 +2499,9 @@ def api_practice_mark(b):
         save("progress.json", p)
         log_event("practice_mark", tid, score=result["score"], max=result["max_marks"])
         result["confidence"] = p["topics"][tid]["confidence"]
+        if b.get("id"):
+            sid = next((q.get("sid") for q in rep_questions(tid) if q["id"] == str(b["id"])), None)
+            rep_external(tid, sid, result["score"], result["max_marks"], "practice", questions=str(b["id"]))
     return result
 
 
@@ -2863,8 +2882,13 @@ def api_settings(b):
         if "name" in b:
             p["settings"]["name"] = str(b["name"]).strip()[:40]
         if isinstance(b.get("exams"), list):
-            p["exams"] = [{"subject": e.get("subject", ""), "name": str(e["name"])[:80], "date": e["date"]}
+            known = {e.get("id") for e in p.get("exams", []) if e.get("id")}
+            p["exams"] = [{"subject": e.get("subject", ""), "name": str(e["name"])[:80], "date": e["date"],
+                           **({"id": e["id"]} if e.get("id") in known else {})}      # a new date keeps the same exam (and plan)
                           for e in b["exams"] if e.get("name") and re.fullmatch(r"\d{4}-\d{2}-\d{2}", e.get("date", ""))]
+            exam_ids(p)
+            REP_CACHE["summary"] = None
+            threading.Thread(target=lambda: _quiet(rep_rebuild, "exam dates changed"), daemon=True).start()
         save("progress.json", p)
     if b.get("key"):
         try:
@@ -2934,7 +2958,10 @@ def sub_material(tid, sub, limit=350_000):
     files = topic_files(tid)
     first = [f for f in files if any(w in f.lower() for w in wanted)]
     parts, total = [], 0
+    kept = rep_reserved_files()
     for f in first + [f for f in files if f not in first]:
+        if f in kept:
+            continue
         try:
             text = re.sub(r"\n{3,}", "\n\n", (TEXT / f).read_text(errors="ignore")).strip()
         except OSError:                   # removed by a sync since the file list was read
@@ -3003,7 +3030,7 @@ SLIDES_SCHEMA = {"type": "object", "properties": {"slides": {"type": "array", "i
     "title": {"type": "string"}, "bullets": {"type": "array", "items": {"type": "string"}},
     "notes": {"type": "string"}}, "required": ["title", "bullets"]}}}, "required": ["slides"]}
 TEST_SCHEMA = {"type": "object", "properties": {"questions": {"type": "array", "items": {**MCQ, "properties": {
-    **MCQ["properties"], "skill": {"type": "string"}}}}}, "required": ["questions"]}
+    **MCQ["properties"], "skill": {"type": "string"}, "subtopic": {"type": "string"}}}}}, "required": ["questions"]}
 
 
 def clean_mcqs(items):
@@ -3205,6 +3232,8 @@ def api_learn_submit(b):
         record_study(p, tid, correct, total)  # feeds topic confidence the same way as marked practice
         save("progress.json", p)
         log_event("learn_test", tid, sub=sub["id"], score=correct, max=total, pct=pct, difficulty=b.get("difficulty"))
+        rep_bank_add(tid, sub["id"], rep_mcqs(b.get("questions"), {sub["id"]}), "learn_test")
+        rep_external(tid, sub["id"], correct, total, "learn_test")
     return {"pct": pct, "passed": pct >= PASS_MARK, "newly_passed": newly, "pass_mark": PASS_MARK,
             "summary": learn_summary(tid), "confidence": p["topics"][tid]["confidence"]}
 
@@ -4731,7 +4760,7 @@ def api_check_test(b):
               "course materials; exam-style, most need working or real understanding, not recall of a definition. "
               "4 options each with exactly one correct answer (answer_index 0-3), distractors from common mistakes, and "
               "an explanation of the correct answer. Vary where the correct option sits. 'skill' = the idea being tested. "
-              + TEST_STYLE.get(kind_of(tid), TEST_STYLE["science"]) + figure_rules(tid))
+              + TEST_STYLE.get(kind_of(tid), TEST_STYLE["science"]) + figure_rules(tid) + rep_sub_prompt(tid))
     out = gemini([{"role": "user", "parts": [{"text": prompt}]}], learn_system(tid), TEST_SCHEMA, 0.8)
     qs = verify_mcqs(tid, clean_mcqs(out.get("questions", [])))[:n]
     if len(qs) < 4:
@@ -4758,6 +4787,8 @@ def api_check_submit(b):
             tp["confirmed"] = tp.get("confirmed") or today()
         save("progress.json", p)
         log_event("check", tid, score=correct, max=total, pct=pct)
+        rep_bank_add(tid, None, rep_mcqs(b.get("questions"), rep_sub_ids(tid)), "check")
+        rep_check_parts(tid, b.get("questions"), correct, total)
         return {"pct": pct, "passed": pct >= PASS_MARK, "newly_confirmed": newly, "pass_mark": PASS_MARK,
                 **topic_standing(p, tid)}
 
@@ -6110,6 +6141,1398 @@ def after_update():
         save("app_version.json", {"version": now})
 
 
+# ---------- spaced repetition of topics and subtopics (the model and planner are in repetition.py) ----------
+# data/repetition/: state.json (settings, units, exam scopes, personal factor), plans/<exam>.json, questions/<tid>.json
+# (the question bank), papers/<id>.json (past-paper analysis), history/<tid>.json (graded answers),
+# sessions/<id>.json (a day's review, so it can be continued). A broken file is set aside, never overwritten.
+REP_DIR = DATA / "repetition"
+for _d in ("plans", "questions", "papers", "history", "sessions"):
+    (REP_DIR / _d).mkdir(parents=True, exist_ok=True)
+REP_Q_TYPES = ("mcq", "numeric", "short", "written")
+REP_CACHE = {"summary": None, "at": 0, "reserved": None, "reserved_at": 0}
+
+
+def rep_file(kind, key):
+    return f"repetition/{kind}/{re.sub(r'[^A-Za-z0-9_.-]', '_', str(key))[:120]}.json"
+
+
+def rep_state():
+    st = load("repetition/state.json", {})
+    st.setdefault("schema", 1)
+    st["settings"] = {**REP.DEFAULTS, **st.get("settings", {})}
+    for k in ("units", "scope", "unassigned"):
+        st.setdefault(k, {} if k != "unassigned" else [])
+    st.setdefault("personal", {"factor": 1.0, "version": 0, "checked": None})
+    return st
+
+
+def rep_save(st):
+    save("repetition/state.json", st)
+    REP_CACHE["summary"] = None
+
+
+def unit_key(tid, sid=None):
+    return f"{tid}::{sid}" if sid else tid
+
+
+def exam_ids(p):
+    """Every exam gets a lasting id (stays when its date or name changes). True if one was added."""
+    added = False
+    for e in p.get("exams", []):
+        if not e.get("id"):
+            e["id"] = "ex-" + uuid.uuid4().hex[:8]
+            added = True
+    return added
+
+
+def rep_exams(p, future=True):
+    return [e for e in p.get("exams", []) if e.get("id") and e.get("subject") in CONFIG["subjects"]
+            and (not future or e.get("date", "") >= today())]
+
+
+def rep_sync(st, p):
+    """Units for every topic (one per Learn subtopic once the topic has a lesson plan). A unit without memory state
+    takes its state from what the student did: studied / lesson done → needs a diagnostic, started → learning.
+    Topics or subtopics that vanished keep their history as 'orphaned'."""
+    units, alive = st["units"], set()
+    for tid, t in TOPICS.items():
+        L = learn_load(tid)
+        outline = L.get("outline") or []
+        subs = L.get("subs", {})
+        tp = p["topics"].get(tid, {})
+        topic_done = bool(tp.get("last") or tp.get("studied") or tp.get("confirmed"))
+        for sub in outline or [None]:
+            sid = sub["id"] if sub else None
+            k = unit_key(tid, sid)
+            alive.add(k)
+            u = units.setdefault(k, {"key": k, "tid": tid, "sid": sid, "kind": "subtopic" if sid else "topic"})
+            u.update(subject=t["subject"], names={"topic": t["name"], "sub": sub["title"] if sub else None})
+            if u.get("state") == "orphaned":
+                u.pop("state")
+            if u.get("state") == "needs_relearning":       # learnt again after the lapse: a short check brings it back
+                again_on = (subs.get(sid, {}) if sid else {}).get("last") or ""   # Learn again (a topic: the button)
+                if u.get("last_lapse") and again_on > u["last_lapse"]:
+                    u.update(state="review", next_due=today(), relearned=today())
+            if u.get("stability") is None and u.get("state") not in ("suspended", "needs_relearning"):
+                st_sub = subs.get(sid, {}) if sid else {}
+                done = topic_done or st_sub.get("lesson_done") or st_sub.get("passed")
+                started = st_sub.get("step") or st_sub.get("tests")
+                u["state"] = "diagnostic" if done else "learning" if started else "not_started"
+    for k, u in units.items():
+        if k not in alive and u.get("state") != "orphaned":
+            u["state"] = "orphaned"
+            u["orphaned_on"] = today()
+            u["why"] = "split into subtopics" if u["tid"] in TOPICS else "no longer in the programme"
+    return st
+
+
+def rep_scope(exam, st):
+    """Topics in an exam: the subject's topics that start by the exam date, plus or minus the student's choices."""
+    sc = st["scope"].get(exam["id"], {})
+    base = {tid for tid, t in TOPICS.items() if t["subject"] == exam["subject"] and (t.get("start") or "") <= exam["date"]}
+    return sorted((base | set(sc.get("include", []))) - set(sc.get("exclude", [])), key=lambda t: TOPICS[t].get("start", "") if t in TOPICS else "")
+
+
+def rep_papers(subject=None):
+    out = []
+    for f in sorted((REP_DIR / "papers").glob("*.json")):
+        p = read_json(f, None)
+        if p and (not subject or p.get("subject") == subject):
+            out.append(p)
+    return out
+
+
+def rep_exam_units(exam, st):
+    """The exam's units with their weight (topic weight from past papers, shared over its subtopics)."""
+    scope = [t for t in rep_scope(exam, st) if t in TOPICS]
+    tw, info = REP.paper_weights(rep_papers(exam["subject"]), scope)
+    sub_marks = defaultdict(float)
+    for pp in rep_papers(exam["subject"]):
+        if pp.get("status") == "ready" and not pp.get("reserved"):
+            for q in pp.get("questions", []):
+                if q.get("subtopic"):
+                    for x in q.get("topics", []):
+                        sub_marks[(x.get("id"), q["subtopic"])] += float(q.get("marks") or 0) * float(x.get("share") or 1)
+    out, approx = [], False
+    for tid in scope:
+        mine = [u for u in st["units"].values() if u["tid"] == tid and u.get("state") != "orphaned"]
+        if not mine:
+            continue
+        marks = {u["key"]: sub_marks.get((tid, u.get("sid")), 0) for u in mine}
+        total = sum(marks.values())
+        for u in mine:
+            share = marks[u["key"]] / total if total else 1 / len(mine)
+            approx = approx or (len(mine) > 1 and not total)
+            out.append({**u, "weight": tw.get(tid, 0) * share, "topic_weight": tw.get(tid, 0)})
+    info["subtopics_approx"] = approx
+    return out, info
+
+
+def rep_capacity():
+    """Minutes actually done on days with a review session (median of the last 14 such days), once there are 5."""
+    act = load("activity.json", {"events": []})
+    per = defaultdict(float)
+    for e in act.get("events", []):
+        if e.get("type") == "repetition_session":
+            per[e["ts"][:10]] += float(e.get("minutes") or 0)
+    days = sorted(per)[-14:]
+    if len(days) < 5:
+        return None
+    vals = sorted(per[x] for x in days)
+    return round(vals[len(vals) // 2], 1)
+
+
+def rep_plan(exam, st, why="", notify_short=True):
+    """Build and save the exam's plan (no AI). With enough sessions, the plan uses what you really manage a day
+    if that is less than your setting (days without any review don't count as zero)."""
+    units, info = rep_exam_units(exam, st)
+    s = dict(st["settings"])
+    real = rep_capacity()
+    if real is not None and real < s["minutes"]:
+        s["minutes"] = max(5, round(real))
+    plan = REP.plan_exam(exam, units, {}, s, today(), rep_minutes_per_unit())
+    plan["capacity"] = {"setting": st["settings"]["minutes"], "actual": real, "used": s["minutes"]}
+    plan.update(exam={k: exam.get(k) for k in ("id", "name", "subject", "date")}, evidence=info,
+                scope=rep_scope(exam, st), why=why,
+                weights={u["key"]: round(u["weight"], 4) for u in units})
+    old = load(rep_file("plans", exam["id"]), {})
+    save(rep_file("plans", exam["id"]), plan)
+    if why:
+        log_event("repetition_plan_rebuilt", None, exam=exam["id"], reason=why, short=plan["short_minutes"])
+    if notify_short and not plan["realistic"] and old.get("realistic", True):
+        notify([{"id": f"plan:{exam['id']}:{today()}", "kind": "update", "link": f"#/review/plan/{exam['id']}",
+                 "title": f"{exam['name']}: the plan doesn't fit", "subject": exam["subject"],
+                 "text": f"About {plan['short_minutes']} minutes don't fit before the exam. See what to do first."}])
+    return plan
+
+
+def rep_minutes_per_unit():
+    """Personal median minutes per review question once there are enough answers, else the default."""
+    times = []
+    for f in (REP_DIR / "history").glob("*.json"):
+        times += [a["seconds"] for a in read_json(f, {}).get("attempts", [])[-60:] if a.get("seconds")]
+    if len(times) >= 10:
+        times.sort()
+        return round(max(0.5, min(15, times[len(times) // 2] / 60)), 1)
+    return REP.MODEL["minutes"]["unit"]
+
+
+def rep_rebuild_bg():
+    try:
+        rep_rebuild("answer graded")
+    except Exception as e:
+        print("repetition rebuild:", type(e).__name__, e, flush=True)
+    finally:
+        REP_CACHE["rebuilding"] = False
+
+
+def rep_rebuild(why):
+    """Plans for every coming exam, after anything that changes them."""
+    with LOCK:
+        p = progress()
+        if exam_ids(p):
+            save("progress.json", p)
+        st = rep_sync(rep_state(), p)
+        plans = [rep_plan(e, st, why) for e in rep_exams(p)]
+        rep_save(st)
+        live = {e["id"] for e in p.get("exams", [])}
+        for f in (REP_DIR / "plans").glob("*.json"):          # a deleted exam: its plan is archived, history kept
+            pl = read_json(f, None)
+            if pl and pl.get("exam_id") not in live and not pl.get("archived"):
+                pl["archived"] = today()
+                save(f"repetition/plans/{f.name}", pl)
+    return plans
+
+
+# ----- the question bank -----
+def rep_questions(tid):
+    return load(rep_file("questions", tid), [])
+
+
+def rep_fingerprint(text):
+    return hashlib.md5(re.sub(r"[^a-z0-9]+", " ", str(text).lower()).strip().encode()).hexdigest()[:12]
+
+
+def rep_bank_add(tid, sid, items, origin, **extra):
+    """Save questions with lasting ids (duplicates by wording are skipped). Returns the stored questions. Hold LOCK."""
+    bank = rep_questions(tid)
+    have = {q["fingerprint"]: q for q in bank}
+    out = []
+    for x in items:
+        fp = rep_fingerprint(x.get("question", ""))
+        if not x.get("question") or x.get("type") not in REP_Q_TYPES:
+            continue
+        if fp in have:
+            out.append(have[fp])
+            continue
+        q = {"id": "q-" + uuid.uuid4().hex[:10], "tid": tid, "sid": x.get("sid", sid), "type": x["type"],
+             "question": str(x["question"])[:6000], "marks": int(x.get("marks") or 1), "origin": origin,
+             "fingerprint": fp, "created": today(), "uses": {"count": 0},
+             **{k: x[k] for k in ("options", "answer_index", "answer", "tolerance", "mark_scheme", "hint", "explanation",
+                                  "difficulty", "minutes", "source", "figure", "verified", "paper", "number",
+                                  "reserved", "needs_review", "skill") if x.get(k) not in (None, "")}, **extra}
+        bank.append(q)
+        have[fp] = q
+        out.append(q)
+    save(rep_file("questions", tid), bank)
+    return out
+
+
+def rep_sub_ids(tid):
+    return {s["id"] for s in learn_load(tid).get("outline") or []}
+
+
+def rep_sub_prompt(tid):
+    """Asks the AI to name the subtopic each question tests, when the topic has a lesson plan."""
+    outline = learn_load(tid).get("outline") or []
+    if not outline:
+        return ""
+    return ("\n\nSUBTOPICS of this topic: put the id of the one subtopic each question tests in 'subtopic':\n"
+            + "\n".join(f"- {s['id']}: {s['title']}" for s in outline))
+
+
+def rep_check_parts(tid, items, correct, total):
+    """A Check's result: per subtopic when its questions name one (each part gets only its own questions), as a
+    whole only for a topic without subtopics. Hold LOCK."""
+    subs = rep_sub_ids(tid)
+    per = defaultdict(lambda: [0, 0])
+    for q in items if isinstance(items, list) else []:
+        if isinstance(q, dict) and q.get("subtopic") in subs and q.get("chosen") is not None:
+            per[q["subtopic"]][1] += 1
+            per[q["subtopic"]][0] += int(q.get("chosen") == q.get("answer_index"))
+    if not subs:
+        return rep_external(tid, None, correct, total, "check")
+    for sid, (c, n) in per.items():
+        rep_external(tid, sid, c, n, "check")
+    if not per:
+        rep_external(tid, None, correct, total, "check")      # no breakdown: only a reason for diagnostics
+
+
+def rep_mcqs(items, subs=()):
+    """Multiple-choice questions a page sends back after a test (Check, Learn), as bank entries."""
+    out = []
+    for q in items if isinstance(items, list) else []:
+        if not isinstance(q, dict) or not q.get("question") or not isinstance(q.get("options"), list):
+            continue
+        try:
+            ai = int(q.get("answer_index"))
+        except (TypeError, ValueError):
+            continue
+        if 0 <= ai < len(q["options"]):
+            out.append({"type": "mcq", "sid": q.get("subtopic") if q.get("subtopic") in subs else None,
+                        "question": str(q["question"])[:3000], "options": [str(o)[:500] for o in q["options"][:5]],
+                        "answer_index": ai, "explanation": str(q.get("explanation") or "")[:2000],
+                        "skill": str(q.get("skill") or "")[:200], "figure": q.get("figure"), "verified": True})
+    return out[:30]
+
+
+def rep_usable(q):
+    return not q.get("reserved") and not q.get("needs_review") and q.get("type") in REP_Q_TYPES
+
+
+def rep_pick(u, avoid=None, prefer=None):
+    """A different question on the same unit: never shown first, then the one used longest ago; not the same twice
+    in a row when there is a choice; never a question kept for a final past paper. prefer: 'exam' (final phase:
+    past-paper and written questions first) or 'light' (the last days: quick multiple-choice and short ones)."""
+    qs = [q for q in rep_questions(u["tid"]) if rep_usable(q) and (q.get("sid") == u.get("sid") or (not u.get("sid") and not q.get("sid")))]
+    if len(qs) > 1 and u.get("last_question"):
+        qs = [q for q in qs if q["id"] != u["last_question"]] or qs
+    qs = [q for q in qs if q["id"] not in (avoid or ())] or qs
+    if not qs:
+        return None
+    if prefer == "exam":
+        qs = [q for q in qs if q.get("origin") == "pastpaper" or q["type"] == "written"] or qs
+    elif prefer == "light":
+        qs = [q for q in qs if q["type"] in ("mcq", "short", "numeric")] or qs
+    return min(qs, key=lambda q: (q["uses"].get("count", 0) > 0, q["uses"].get("last") or ""))
+
+
+def rep_public_q(q, reveal=False):
+    """A question as the page shows it; answers only after it was answered."""
+    keep = ("id", "type", "question", "options", "marks", "figure", "source", "difficulty", "origin")
+    out = {k: q[k] for k in keep if k in q}
+    if reveal:
+        out.update({k: q[k] for k in ("answer_index", "answer", "mark_scheme", "explanation") if k in q})
+    out["has_hint"] = bool(q.get("hint") or q.get("mark_scheme"))
+    return out
+
+
+# ----- graded answers -----
+def rep_history(tid):
+    return load(rep_file("history", tid), {"attempts": []})
+
+
+def rep_typical_seconds(qtype):
+    secs = []
+    for f in (REP_DIR / "history").glob("*.json"):
+        secs += [a["seconds"] for a in read_json(f, {}).get("attempts", []) if a.get("qtype") == qtype and a.get("seconds")]
+    if len(secs) < 5:
+        return None
+    secs.sort()
+    return secs[len(secs) // 2]
+
+
+def rep_record(st, key, attempt, grade, owner_records=True):
+    """One graded answer: the unit's memory, its history, the question's use, and (if this flow owns it) progress.
+    Hold LOCK. Returns the updated unit."""
+    u = st["units"].get(key)
+    if not u or u.get("state") in ("orphaned",):
+        return None
+    before = REP.recall_on(u, today())
+    factor = st["personal"]["factor"]
+    new = REP.update(u, grade, today(), st["settings"]["target"], factor)
+    st["units"][key] = new
+    if attempt.get("question_id"):
+        new["last_question"] = attempt["question_id"]
+        bank = rep_questions(u["tid"])
+        for q in bank:
+            if q["id"] == attempt["question_id"]:
+                q["uses"] = {"count": q["uses"].get("count", 0) + 1, "last": today(),
+                             "last_correct": today() if grade != "again" else q["uses"].get("last_correct")}
+        save(rep_file("questions", u["tid"]), bank)
+    h = rep_history(u["tid"])
+    t = (date.today() - date.fromisoformat(u["last_review"])).days if u.get("last_review") else None
+    h["attempts"].append({**attempt, "unit": key, "final": grade, "at": datetime.now().isoformat(timespec="seconds"),
+                          "model": REP.MODEL["version"], "personal": factor, "predicted": round(before, 4) if before is not None else None,
+                          "S": u.get("stability"), "t": t, "ok": grade != "again" if before is not None else None})
+    save(rep_file("history", u["tid"]), h)
+    if owner_records and attempt.get("max"):
+        p = progress()
+        record_study(p, u["tid"], attempt["score"], attempt["max"])
+        save("progress.json", p)
+    log_event("repetition_attempt", u["tid"], unit=key, question=attempt.get("question_id"), source=attempt.get("source"),
+              score=attempt.get("score"), max=attempt.get("max"), grade=grade, seconds=attempt.get("seconds"))
+    if new.get("state") == "needs_relearning" and u.get("state") != "needs_relearning":
+        log_event("repetition_relearning", u["tid"], unit=key, reason=new.get("relearn_reason"))
+    return new
+
+
+def rep_external(tid, sid, score, mx, source, questions=None):
+    """A result from Learn, Practice, Check or a mock (those flows already wrote progress). It updates memory only
+    when it really belongs to one unit; a whole-topic result never counts for each subtopic. Hold LOCK."""
+    st = rep_sync(rep_state(), progress())
+    key = unit_key(tid, sid)
+    if key not in st["units"] or st["units"][key].get("state") == "orphaned":
+        if sid is None and any(u["tid"] == tid and u.get("sid") and u.get("state") != "orphaned" for u in st["units"].values()):
+            for u in st["units"].values():          # a whole-topic result: only a reason for a diagnostic
+                if u["tid"] == tid and u.get("stability") is None and u.get("state") in ("not_started", "learning"):
+                    u["state"] = "diagnostic"
+            rep_save(st)
+        return None
+    pct = score / mx if mx else 0
+    grade = REP.suggest_grade(pct, single_auto=(mx == 1 and source in ("check", "learn_test")))
+    out = rep_record(st, key, {"source": source, "score": score, "max": mx, "pct": round(pct, 3), "suggested": grade,
+                               "check": "auto" if source in ("check", "learn_test") else "ai", "status": "graded",
+                               **({"question_id": questions} if isinstance(questions, str) else {})}, grade,
+                     owner_records=False)
+    rep_save(st)
+    return out
+
+
+# ----- today's queue and the sessions -----
+def rep_targets(st, p):
+    """Units of all coming exams (each once), the exams each belongs to and the (exam, unit) weights."""
+    exams_of, weights, units = defaultdict(list), {}, {}
+    for e in rep_exams(p):
+        eu, _ = rep_exam_units(e, st)
+        for u in eu:
+            exams_of[u["key"]].append(e)
+            weights[(e["id"], u["key"])] = u["weight"]
+            units[u["key"]] = u
+    return list(units.values()), dict(exams_of), weights
+
+
+def rep_due_cards():
+    out = []
+    for c in load("cards.json", []):
+        if c["due"] <= today() and c["topic"] in TOPICS:
+            out.append({**c, "subject": TOPICS[c["topic"]]["subject"]})
+    return out
+
+
+def rep_due():
+    p = progress()
+    st = rep_sync(rep_state(), p)
+    units, exams_of, weights = rep_targets(st, p)
+    nearest_days = min(((date.fromisoformat(e["date"]) - date.today()).days for e in rep_exams(p)), default=None)
+    light = nearest_days is not None and nearest_days <= REP.MODEL["light_days"]
+    if light:                                     # the last days before an exam: lighter review
+        st["settings"] = {**st["settings"], "minutes": max(10, st["settings"]["minutes"] // 2)}
+    if not units:                       # no exam dates yet: review what is due anyway, by recall
+        units = [u for u in st["units"].values() if u.get("stability") is not None]
+        exams_of = {u["key"]: [] for u in units}
+    items, info = REP.daily_queue(units, rep_due_cards(), exams_of, weights, st["settings"], today(),
+                                  lambda u: rep_minutes_per_unit())
+    nearest = min(rep_exams(p), key=lambda e: e["date"], default=None)
+    for it in items:
+        if it.get("unit"):
+            u = st["units"][it["unit"]]
+            it["name"] = u["names"]["topic"] + (f": {u['names']['sub']}" if u["names"].get("sub") else "")
+            it["why"] = ("overdue and important for " + ", ".join(e["name"] for e in exams_of.get(it["unit"], [])[:2])
+                         if it["kind"] == "overdue" else "due today" if it["kind"] == "review"
+                         else "you studied it: this first answer sets how often it comes back")
+        else:
+            it["name"] = topic_label(it["tid"]) if it["tid"] in TOPICS else ""
+            it["why"] = "flashcard due"
+    learn_next = sorted((u for u in units if u.get("state") in ("not_started", "learning")),       # nearest exam first
+                        key=lambda u: (min((e["date"] for e in exams_of.get(u["key"], [])), default="9"),
+                                       TOPICS.get(u["tid"], {}).get("start", ""),
+                                       -sum(weights.get((e["id"], u["key"]), 0) for e in exams_of.get(u["key"], []))))
+    relearn = [u for u in st["units"].values() if u.get("state") == "needs_relearning"]
+    phase = REP.phase(nearest_days) if nearest_days is not None else None
+    return {"items": items, **info, "settings": st["settings"], "light": light, "phase": phase,
+            "prefer": "light" if light else "exam" if phase == "final" else None,
+            "nearest": {**{k: nearest[k] for k in ("id", "name", "subject", "date")},
+                        "days": (date.fromisoformat(nearest["date"]) - date.today()).days} if nearest else None,
+            "learn_next": [{"key": u["key"], "tid": u["tid"], "sid": u.get("sid"), "name": u["names"]["topic"]
+                            + (f": {u['names']['sub']}" if u["names"].get("sub") else "")} for u in learn_next[:3]],
+            "relearn": [{"key": u["key"], "tid": u["tid"], "sid": u.get("sid"), "reason": u.get("relearn_reason"),
+                         "name": u["names"]["topic"] + (f": {u['names']['sub']}" if u["names"].get("sub") else "")} for u in relearn]}
+
+
+def api_rep_due(_):
+    with LOCK:
+        return rep_due()
+
+
+def rep_session_load(sid):
+    s = load(rep_file("sessions", sid), None)
+    if not s:
+        raise ValueError("This review session is gone. Start today's review again.")
+    return s
+
+
+def rep_session_public(s):
+    out = {k: s[k] for k in ("id", "created", "status", "minutes", "need_questions") if k in s}
+    items = []
+    for it in s["items"]:
+        x = {k: it[k] for k in ("kind", "unit", "tid", "subject", "name", "why", "minutes", "card", "done", "hints") if k in it}
+        if it.get("question"):
+            x["question"] = rep_public_q(it["question"], reveal=bool(it.get("attempt")))
+        if it.get("card"):
+            c = next((c for c in load("cards.json", []) if c["id"] == it["card"]), None)
+            x["front"], x["back"] = (c["front"], c["back"]) if c else ("(card deleted)", "")
+        if it.get("attempt"):
+            x["attempt"] = {k: it["attempt"][k] for k in ("status", "score", "max", "pct", "feedback", "model_answer",
+                                                          "suggested", "error") if k in it["attempt"]}
+        items.append(x)
+    out["items"] = items
+    return out
+
+
+def api_rep_session_start(b):
+    """Today's session: continue an open one from today, else build it from the queue (questions chosen now)."""
+    with LOCK:
+        for f in sorted((REP_DIR / "sessions").glob("*.json"), reverse=True)[:5]:
+            s = read_json(f, None)
+            if s and s.get("status") == "open" and s.get("created", "")[:10] == today() and not b.get("new"):
+                return rep_session_public(s)
+        q = rep_due()
+        st = rep_state()
+        items, need = [], 0
+        for it in q["items"]:
+            if it["kind"] == "card":
+                items.append(it)
+                continue
+            u = st["units"][it["unit"]]
+            qq = rep_pick(u, avoid={x.get("question", {}).get("id") for x in items}, prefer=q.get("prefer"))
+            if not qq:
+                need += 1
+                continue
+            items.append({**it, "question": qq})
+        sid = datetime.now().strftime("%Y%m%d-%H%M%S-") + uuid.uuid4().hex[:4]
+        s = {"id": sid, "created": datetime.now().isoformat(timespec="seconds"), "status": "open", "items": items,
+             "minutes": q["minutes"], "need_questions": need}
+        save(rep_file("sessions", sid), s)
+    if need and ai_ready():
+        run_job("rep_prepare", rep_prepare)       # questions for the units that had none (next time)
+    return rep_session_public(s)
+
+
+def api_rep_session_get(b):
+    return rep_session_public(rep_session_load(b["id"]))
+
+
+def api_rep_hint(b):
+    with LOCK:
+        s = rep_session_load(b["session"])
+        it = s["items"][int(b["index"])]
+        q = it.get("question") or {}
+        it["hints"] = it.get("hints", 0) + 1
+        save(rep_file("sessions", s["id"]), s)
+    hint = q.get("hint") or (str(q.get("mark_scheme", "")).split("\n")[0][:300] if it["hints"] >= 2 else "")
+    return {"hint": hint or "Look at what the question gives you and which idea from this topic connects them.",
+            "hints": it["hints"]}
+
+
+REP_MARK_SCHEMA = MARK_SCHEMA
+
+
+def rep_mark_written(it, answer, image=None):
+    q = it["question"]
+    tid = q["tid"]
+    prompt = (f"Mark this answer strictly but fairly, like an exam marker using the mark scheme"
+              + (" (credit knowledge, application, analysis and evaluation; ignore small grammar slips)"
+                 if kind_of(tid) not in ("maths", "science") else "") + ".\n\n"
+              f"QUESTION ({q['marks']} marks):\n{q['question']}\n\nMARK SCHEME:\n{q.get('mark_scheme') or q.get('answer') or ''}\n\n"
+              f"STUDENT ANSWER:\n{answer or '(see attached photo of working)'}\n\n"
+              "Give score (can be partial), max_marks, feedback (what was right, what lost marks and why, one tip), "
+              "and a full model_answer.")
+    r = gemini([{"role": "user", "parts": user_parts(prompt, image)}], system_for(tid), REP_MARK_SCHEMA, 0.2)
+    return max(0.0, min(float(r["score"]), q["marks"])), q["marks"], r.get("feedback", ""), r.get("model_answer", "")
+
+
+def api_rep_answer(b):
+    """Check one answer: cards are graded at once; questions are checked (without AI when possible) and get a
+    suggested grade that the student confirms in /grade. A failed AI marking leaves the answer pending."""
+    with LOCK:
+        s = rep_session_load(b["session"])
+        i = int(b["index"])
+        it = s["items"][i]
+        if it.get("done"):
+            return rep_session_public(s)["items"][i]
+    if it["kind"] == "card":
+        grade = int(b.get("grade", 4))
+        api_cards_review({"id": it["card"], "grade": grade})
+        with LOCK:
+            s = rep_session_load(b["session"])
+            s["items"][i].update(done=True)
+            save(rep_file("sessions", s["id"]), s)
+        return rep_session_public(s)["items"][i]
+    q = it["question"]
+    answer, shown = b.get("answer"), bool(b.get("shown_first"))
+    empty = answer in (None, "") and not b.get("image")
+    att = {"question_id": q["id"], "source": "review", "qtype": q["type"], "hints": it.get("hints", 0),
+           "seconds": max(0, min(int(b.get("seconds") or 0), 7200)), "confidence": b.get("confidence") or "ok",
+           "shown_first": shown, "answer": str(answer)[:4000] if answer is not None else ""}
+    auto = REP.check_auto(q, answer) if not shown and not empty else (0, q.get("marks") if q["type"] == "written" else 1)
+    if auto is not None:
+        att.update(score=auto[0], max=auto[1], check="auto", status="checked",
+                   feedback=q.get("explanation") or "", model_answer=q.get("answer") if q["type"] != "mcq" else "")
+    else:
+        try:
+            sc, mx, fb, model = rep_mark_written(it, answer, b.get("image"))
+            att.update(score=sc, max=mx, check="ai", status="checked", feedback=fb, model_answer=model)
+        except (GeminiError, KeyError, ValueError, TypeError) as e:
+            att.update(status="pending_marking", error=f"Couldn't mark it now: {str(e)[:200]}")   # never an Again
+    if att["status"] == "checked":
+        att["pct"] = round(att["score"] / att["max"], 3) if att.get("max") else 0
+        att["suggested"] = REP.suggest_grade(att["pct"], hints=att["hints"], shown_first=shown, empty=empty,
+                                             confidence=att["confidence"], single_auto=q["type"] == "mcq",
+                                             seconds=att["seconds"], typical_seconds=rep_typical_seconds(q["type"]))
+    with LOCK:
+        s = rep_session_load(b["session"])
+        s["items"][i]["attempt"] = att
+        save(rep_file("sessions", s["id"]), s)
+    return rep_session_public(s)["items"][i]
+
+
+def api_rep_mark(b):
+    """Try the AI marking of a pending written answer again."""
+    with LOCK:
+        s = rep_session_load(b["session"])
+        it = s["items"][int(b["index"])]
+    att = it.get("attempt") or {}
+    if att.get("status") != "pending_marking":
+        raise ValueError("This answer is already marked.")
+    return api_rep_answer({"session": b["session"], "index": b["index"], "answer": att.get("answer"),
+                           "seconds": att.get("seconds"), "confidence": att.get("confidence"),
+                           "shown_first": att.get("shown_first")})
+
+
+def api_rep_grade(b):
+    """The student's final grade (it may differ from the suggested one; both are kept): the memory updates now."""
+    grade = b.get("grade")
+    if grade not in REP.GRADES:
+        raise ValueError("Choose Again, Hard, Good or Easy.")
+    with LOCK:
+        s = rep_session_load(b["session"])
+        i = int(b["index"])
+        it = s["items"][i]
+        att = it.get("attempt") or {}
+        if it.get("done"):
+            return rep_session_public(s)["items"][i]
+        if att.get("status") != "checked":
+            raise ValueError("This answer isn't marked yet.")
+        st = rep_sync(rep_state(), progress())
+        u = rep_record(st, it["unit"], {**{k: v for k, v in att.items() if k != "answer"}, "status": "graded"}, grade)
+        rep_save(st)
+        it.update(done=True)
+        att["final"] = grade
+        if not REP_CACHE.get("rebuilding"):
+            REP_CACHE["rebuilding"] = True
+            threading.Thread(target=rep_rebuild_bg, daemon=True).start()
+        save(rep_file("sessions", s["id"]), s)
+        out = rep_session_public(s)["items"][i]
+        if u:
+            out["next_due"], out["state"] = u["next_due"], u["state"]
+        return out
+
+
+def api_rep_finish(b):
+    with LOCK:
+        s = rep_session_load(b["session"])
+        if s["status"] != "done":
+            s["status"], s["finished"] = "done", datetime.now().isoformat(timespec="seconds")
+            secs = sum((it.get("attempt") or {}).get("seconds", 0) for it in s["items"])
+            log_event("repetition_session", None, items=len(s["items"]), done=sum(bool(it.get("done")) for it in s["items"]),
+                      minutes=round(secs / 60, 1), status="complete" if all(it.get("done") for it in s["items"]) else "partial")
+            save(rep_file("sessions", s["id"]), s)
+    threading.Thread(target=lambda: _quiet(rep_rebuild, "session finished"), daemon=True).start()
+    return {"ok": True}
+
+
+# ----- question generation (AI, in the background) -----
+REP_GEN_SCHEMA = {"type": "object", "properties": {"questions": {"type": "array", "items": {"type": "object", "properties": {
+    "type": {"type": "string", "enum": list(REP_Q_TYPES)}, "question": {"type": "string"},
+    "options": {"type": "array", "items": {"type": "string"}}, "answer_index": {"type": "integer"},
+    "answer": {"type": "string"}, "tolerance": {"type": "number"}, "marks": {"type": "integer"},
+    "mark_scheme": {"type": "string"}, "explanation": {"type": "string"}, "hint": {"type": "string"},
+    "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]}, "source": {"type": "string"}, "figure": FIGURE},
+    "required": ["type", "question", "marks", "explanation", "hint", "source"]}}}, "required": ["questions"]}
+NUM_CHECK_SCHEMA = {"type": "object", "properties": {"answers": {"type": "array", "items": {"type": "object", "properties": {
+    "i": {"type": "integer"}, "value": {"type": "number"}}, "required": ["i", "value"]}}}, "required": ["answers"]}
+
+
+def rep_verify_numeric(tid, qs):
+    """A second pass solves numeric questions without the key; a question it disagrees with is dropped."""
+    nums = [q for q in qs if q["type"] == "numeric"]
+    if not nums:
+        return qs
+    listing = "\n\n".join(f"Q{i}. {q['question']}" for i, q in enumerate(nums))
+    try:
+        r = gemini([{"role": "user", "parts": [{"text": "Solve each question independently and give only the final number "
+                     "(in the units the question asks for).\n\n" + listing}]}], system_for(tid), NUM_CHECK_SCHEMA, 0.1)
+    except GeminiError:
+        return [q for q in qs if q["type"] != "numeric"]
+    got = {a["i"]: a["value"] for a in r.get("answers", [])}
+    bad = set()
+    for i, q in enumerate(nums):
+        try:
+            want = float(q["answer"])
+        except (TypeError, ValueError, KeyError):
+            bad.add(id(q))
+            continue
+        tol = float(q.get("tolerance") or 0) or abs(want) * 0.01 or 0.001
+        if i not in got or abs(got[i] - want) > max(tol, abs(want) * 0.02):
+            bad.add(id(q))
+    return [q for q in qs if id(q) not in bad]
+
+
+def rep_generate(u, n=4):
+    """New questions on one unit, from the course files (never from a paper kept for the final)."""
+    tid = u["tid"]
+    kind = kind_of(tid)
+    sub = None
+    if u.get("sid"):
+        try:
+            _, sub, _ = find_sub(tid, u["sid"])
+        except KeyError:
+            return []
+    if not topic_material(tid, 2000).strip():
+        return []                                 # no course files yet: nothing is made up from outside them
+    focus = (f"the subtopic '{sub['title']}' (objectives: {'; '.join(sub.get('objectives', []))})" if sub
+             else f"the topic {topic_label(tid)}")
+    auto = "numeric (a single number as 'answer', with 'tolerance') or multiple-choice" if kind in ("maths", "science") \
+        else "multiple-choice or one-word/short-phrase ('short'; give accepted answers separated by |)"
+    prompt = (f"Write {n} NEW exam-style questions on {focus}. Each tests the same knowledge from a different angle "
+              "(other numbers, contexts or wording), so remembering one answer doesn't answer another. "
+              f"{n // 2} must be checkable without a marker: {auto}. The others are 'written' exam questions with marks "
+              "like the real papers and a full mark scheme. Multiple-choice: 4 options, exactly one correct (answer_index "
+              "0-3), distractors from common mistakes. Every question: an explanation of the answer, one short hint that "
+              "nudges without giving it away, and 'source' = the course file it is based on. Use only what the course "
+              "materials teach." + figure_rules(tid))
+    system = learn_system(tid, sub) if sub else system_for(tid)
+    out = gemini([{"role": "user", "parts": [{"text": prompt}]}], system, REP_GEN_SCHEMA, 0.8)
+    qs = [q for q in out.get("questions", []) if q.get("type") in REP_Q_TYPES]
+    for q in qs:
+        if q["type"] == "mcq":
+            q["options"] = [str(o) for o in q.get("options", [])][:5]
+            if not 0 <= int(q.get("answer_index", -1)) < len(q["options"]) or len(q["options"]) < 3:
+                q["type"] = "bad"
+        if q["type"] == "written" and not q.get("mark_scheme"):
+            q["type"] = "bad"
+    qs = [q for q in qs if q["type"] != "bad"]
+    mcqs = verify_mcqs(tid, [q for q in qs if q["type"] == "mcq"])
+    keep = {id(q) for q in mcqs}
+    qs = [q for q in qs if q["type"] != "mcq" or id(q) in keep]
+    qs = rep_verify_numeric(tid, qs)
+    with_figures(qs)
+    for q in qs:
+        q["verified"] = q["type"] in ("mcq", "numeric")       # written answers have no second pass
+        if not q.get("figure") and re.search(r"\b(graph|diagram|figure|shown (below|above)|the table)\b", q["question"], re.I):
+            q["needs_review"] = True              # it needs a drawing it doesn't have: not shown as ready
+    return qs
+
+
+def rep_prepare(limit=6):
+    """Questions for the units coming up in the next 7 days that have fewer than 3 unused ones. Small batches,
+    so the student's AI quota is left for the tutor."""
+    job = JOBS["rep_prepare"]
+    with LOCK:
+        p = progress()
+        st = rep_sync(rep_state(), p)
+        units, _, _ = rep_targets(st, p)
+        soon = (date.today() + timedelta(days=7)).isoformat()
+        need = []
+        for u in units:
+            if u.get("state") in ("suspended", "orphaned", "not_started"):
+                continue
+            if u.get("stability") is None or u.get("next_due", "9") <= soon:
+                fresh = [q for q in rep_questions(u["tid"]) if rep_usable(q) and q.get("sid") == u.get("sid")
+                         and not q["uses"].get("count")]
+                if len(fresh) < 3:
+                    need.append(u)
+    made = 0
+    for u in need[:limit]:
+        job["step"] = f"Writing questions: {u['names']['topic']}" + (f", {u['names']['sub']}" if u["names"].get("sub") else "")
+        try:
+            qs = rep_generate(u)
+        except GeminiError as e:
+            job["step"] = f"Stopped: {e}"
+            break
+        with LOCK:
+            made += len(rep_bank_add(u["tid"], u.get("sid"), qs, "ai"))
+    job["step"] = f"{made} new questions." + (f" {len(need) - limit} topics still waiting." if len(need) > limit else "")
+
+
+def api_rep_prepare(_):
+    if not ai_ready():
+        raise GeminiError("Connect an AI first (Settings → AI engine).")
+    run_job("rep_prepare", rep_prepare)
+    return {"started": True}
+
+
+# ----- past papers: find, analyse, weigh, keep fresh ones for the final -----
+PAPER_ANALYSIS_SCHEMA = {"type": "object", "properties": {
+    "kind": {"type": "string", "enum": ["paper", "mark_scheme_only", "not_a_paper"]},
+    "paper_type": {"type": "string", "enum": ["full_paper", "topic_questions", "other"]},
+    "title": {"type": "string"}, "year": {"type": "string"}, "session": {"type": "string"},
+    "minutes": {"type": "integer"}, "complete": {"type": "boolean"}, "has_mark_scheme": {"type": "boolean"},
+    "questions": {"type": "array", "items": {"type": "object", "properties": {
+        "number": {"type": "string"}, "text": {"type": "string"}, "marks": {"type": "integer"},
+        "topics": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "string"}, "share": {"type": "number"}},
+                                              "required": ["id", "share"]}},
+        "subtopic": {"type": "string"}, "difficulty": {"type": "string", "enum": ["easy", "medium", "hard"]},
+        "skill": {"type": "string"}, "mark_scheme": {"type": "string"}, "needs_figure": {"type": "boolean"},
+        "text_complete": {"type": "boolean"}, "confidence": {"type": "number"}},
+        "required": ["number", "marks", "topics", "confidence", "text_complete"]}}},
+    "required": ["kind", "title", "complete", "has_mark_scheme", "questions"]}
+REP_MS_NAME = re.compile(r"mark ?scheme|\bms\b|answers?\b|solutions?", re.I)
+PAPER_LIKE = re.compile(r"\b(paper ?\d|question paper|qp|exam(ination)?|end of (semester|term|year)|final test|eos\d?)\b", re.I)
+
+
+def rep_paper_files(subject):
+    """The subject's past papers, mocks and exemplars (not specs) with their mark scheme if one is there."""
+    out = []
+    for f in ALL_FILES:
+        if not f.startswith(subject + "/"):
+            continue
+        name = f.rsplit("/", 1)[-1].removesuffix(".txt")
+        if SPEC_NAME.search(name) or not (PAPER_NAME.search(name) or PAPER_LIKE.search(name)) \
+                or REP_MS_NAME.search(name) or PAPER_SKIP.search(name):
+            continue
+        folder = f.rsplit("/", 1)[0]
+        stem = re.sub(r"\.\w+$", "", name).lower()
+        ms = [g for g in ALL_FILES if g.startswith(folder + "/") and g != f and REP_MS_NAME.search(g.rsplit("/", 1)[-1])]
+        ms.sort(key=lambda g: -len(os.path.commonprefix([stem, g.rsplit("/", 1)[-1].lower()])))
+        out.append({"file": f, "mark_scheme": ms[0] if ms else None, "full": bool(PAPER_NAME.search(name))})
+    return sorted(out, key=lambda x: (not x["full"], x["file"]))      # real papers first: they set the weights
+
+
+def rep_paper_id(f):
+    return "pp-" + hashlib.md5(f.encode()).hexdigest()[:10]
+
+
+def rep_analyse_paper(subject, item, scope):
+    f, ms = item["file"], item["mark_scheme"]
+    raw = (TEXT / f).read_bytes()
+    h = hashlib.md5(raw + ((TEXT / ms).read_bytes() if ms else b"")).hexdigest()
+    pid = rep_paper_id(f)
+    old = load(rep_file("papers", pid), {})
+    if old.get("hash") == h and old.get("status") in ("ready", "needs_review") and old.get("version") == 1:
+        return old, False                          # unchanged: no AI call
+    topics = "\n".join(f"- {t}: {TOPICS[t]['name']}" + "".join(
+        f"\n    - subtopic {s['id']}: {s['title']}" for s in (learn_load(t).get("outline") or [])) for t in scope)
+    parts = [{"text": (
+        f"Analyse this {subject} past paper for a study planner. Report ONLY what the files show: never invent a year, "
+        "session, marks or topic. kind: 'paper' (questions), 'mark_scheme_only' or 'not_a_paper'. paper_type: "
+        "'full_paper' (a real test or exam paper as students sit it), 'topic_questions' (exam questions collected for "
+        "one topic) or 'other'. complete: the whole "
+        "paper is here. For every question (number like 1, 2(a)): its full text if it is readable (text_complete false "
+        "if parts, data or a diagram are missing), marks, the topics it tests from the list below as ids with the share "
+        "of its marks (shares add to 1), the subtopic id if it is clearly one of them, difficulty, the skill, the mark "
+        "scheme for it if the mark scheme file has it, needs_figure if it relies on a diagram or graph, and confidence "
+        "0-1 for the topic match. minutes: the paper's time if it says so.\n\nTOPICS:\n" + topics)}]
+    text = raw.decode(errors="ignore")
+    if len(text.strip()) < 400:
+        o = original_for(f)
+        if o and o.suffix.lower() == ".pdf" and o.stat().st_size < 8_000_000:
+            parts.append({"text": "\n\nTHE PAPER (scanned PDF attached)."})
+            parts.append({"inlineData": {"mimeType": "application/pdf", "data": base64.b64encode(o.read_bytes()).decode()}})
+        else:
+            return {"id": pid, "subject": subject, "file": f, "status": "error", "error": "no readable text", "hash": h}, True
+    else:
+        parts.append({"text": f"\n\nTHE PAPER ({f.rsplit('/', 1)[-1]}):\n{text[:150_000]}"})
+    if ms:
+        parts.append({"text": f"\n\nITS MARK SCHEME ({ms.rsplit('/', 1)[-1]}):\n" + (TEXT / ms).read_text(errors="ignore")[:120_000]})
+    r = gemini([{"role": "user", "parts": parts}], STYLE, PAPER_ANALYSIS_SCHEMA, 0.1)
+    qs = []
+    for q in r.get("questions", []):
+        tops = [x for x in q.get("topics", []) if x.get("id") in scope]
+        tot = sum(float(x.get("share") or 0) for x in tops) or 1
+        for x in tops:
+            x["share"] = round(float(x.get("share") or 0) / tot, 3)
+        sub = q.get("subtopic") if q.get("subtopic") and any(q["subtopic"] == s["id"] for t in [x["id"] for x in tops]
+                                                              for s in (learn_load(t).get("outline") or [])) else None
+        ok = q.get("text_complete") and q.get("mark_scheme") and not q.get("needs_figure")
+        qs.append({**{k: q.get(k) for k in ("number", "text", "marks", "difficulty", "skill", "mark_scheme", "needs_figure")},
+                   "topics": tops, "subtopic": sub, "confidence": float(q.get("confidence") or 0),
+                   "needs_review": not ok or float(q.get("confidence") or 0) < 0.6 or not tops})
+    keep = {k: old[k] for k in ("reserved", "seen", "used", "manual_reserve") if k in old}
+    paper = {"id": pid, "subject": subject, "file": f, "mark_scheme_file": ms, "hash": h, "version": 1,
+             "kind": r.get("kind"), "paper_type": r.get("paper_type") or "other",
+             "title": r.get("title") or f.rsplit("/", 1)[-1].removesuffix(".txt"),
+             "year": r.get("year") or None, "session": r.get("session") or None, "minutes": r.get("minutes") or None,
+             "complete": bool(r.get("complete")), "has_mark_scheme": bool(r.get("has_mark_scheme") and ms),
+             "ms_confidence": "found next to it" if ms else None, "questions": qs, "analysed": today(),
+             "status": "ready" if r.get("kind") == "paper" and qs else "needs_review", **keep}
+    for q in qs:                                   # the student's own corrections are never overwritten
+        mine = next((m for m in old.get("questions", []) if m.get("number") == q["number"] and m.get("manual")), None)
+        if mine:
+            q.update({k: mine[k] for k in ("topics", "subtopic", "marks", "manual") if k in mine}, needs_review=False)
+    return paper, True
+
+
+def rep_year(text):
+    """The (first) year a paper is from: '2023/24' → 2023, '2526' or '25-26' → 2025. None if it doesn't say."""
+    s = str(text or "")
+    m = re.search(r"\b(20\d\d)\b", s)
+    if m:
+        return int(m.group(1))
+    m = re.search(r"\b(\d\d)[-/]?(\d\d)\b", s)
+    if m and int(m.group(2)) == int(m.group(1)) + 1:
+        return 2000 + int(m.group(1))
+    return None
+
+
+def rep_reserve(subject, n):
+    """Keep the n most recent complete papers with a mark scheme (unknown years count as oldest) for the final,
+    unless the student decided otherwise. With few papers, keep one."""
+    papers = [p for p in rep_papers(subject) if p.get("status") == "ready" and not p.get("used")]
+    good = [p for p in papers if p.get("complete") and p.get("has_mark_scheme") and p.get("paper_type") == "full_paper"]
+    good.sort(key=lambda p: (rep_year(p.get("year")) or rep_year(p["title"]) or rep_year(p["file"]) or 0, p["title"]), reverse=True)
+    k = min(n, len(good) - 1) if len(good) >= 3 else (1 if good else 0)
+    chosen = {p["id"] for p in good[:k]}
+    for p in papers:
+        if "manual_reserve" in p:
+            want = p["manual_reserve"]
+        else:
+            want = p["id"] in chosen
+        if bool(p.get("reserved")) != want:
+            p["reserved"] = want
+            save(rep_file("papers", p["id"]), p)
+    rep_bank_sync_papers(subject)
+
+
+def rep_bank_sync_papers(subject):
+    """Complete original questions (text, mark scheme, no missing diagram) go into the bank as written questions;
+    a reserved paper's questions are marked reserved; anything incomplete waits as needs_review."""
+    for p in rep_papers(subject):
+        if p.get("status") != "ready":
+            continue
+        for q in p.get("questions", []):
+            if not q.get("topics") or not q.get("text"):
+                continue
+            tid = max(q["topics"], key=lambda x: x["share"])["id"]
+            if tid not in TOPICS:
+                continue
+            stored = rep_bank_add(tid, q.get("subtopic"), [{"type": "written", "question": q["text"], "marks": q.get("marks") or 1,
+                                                            "mark_scheme": q.get("mark_scheme") or "", "hint": "",
+                                                            "source": p["title"], "difficulty": q.get("difficulty")}],
+                                  "pastpaper", paper=p["id"], number=q["number"])
+            bank = rep_questions(tid)
+            for b in bank:
+                if b["id"] in {s["id"] for s in stored}:
+                    b["reserved"] = bool(p.get("reserved"))
+                    b["needs_review"] = bool(q.get("needs_review")) and not q.get("manual")
+                    b["seen"] = bool(p.get("seen") or p.get("used"))
+            save(rep_file("questions", tid), bank)
+
+
+def rep_reserved_files():
+    """Text files of papers kept for the final: the AI never reads them for lessons, questions or new mocks."""
+    if REP_CACHE["reserved"] is None or time.time() - REP_CACHE["reserved_at"] > 30:
+        files = set()
+        for p in rep_papers():
+            if p.get("reserved"):
+                files.add(p["file"])
+                if p.get("mark_scheme_file"):
+                    files.add(p["mark_scheme_file"])
+        REP_CACHE.update(reserved=files, reserved_at=time.time())
+    return REP_CACHE["reserved"]
+
+
+def rep_analyse(subject=None, limit=4):
+    job = JOBS["rep_papers"]
+    p = progress()
+    st = rep_state()
+    subjects = [subject] if subject else sorted({e["subject"] for e in rep_exams(p)})
+    done, waiting = 0, 0
+    for s in subjects:
+        exam = min((e for e in rep_exams(p) if e["subject"] == s), key=lambda e: e["date"], default=None)
+        scope = rep_scope(exam, st) if exam else [t for t in TOPICS if TOPICS[t]["subject"] == s]
+        for item in rep_paper_files(s):
+            if done >= limit:
+                waiting += 1
+                continue
+            job["step"] = f"Reading {item['file'].rsplit('/', 1)[-1].removesuffix('.txt')}"
+            try:
+                paper, new = rep_analyse_paper(s, item, scope)
+            except GeminiError as e:
+                job["step"] = f"Stopped: {e}"
+                return
+            except OSError:
+                continue
+            with LOCK:
+                save(rep_file("papers", paper["id"]), paper)
+                if new:
+                    done += 1
+                    log_event("pastpaper_analysed", None, subject=s, paper=paper["id"],
+                              questions=len(paper.get("questions", [])))
+        with LOCK:
+            rep_reserve(s, rep_state()["settings"]["reserve"])
+    REP_CACHE["reserved"] = None
+    job["step"] = f"{done} papers analysed." + (f" {waiting} more next time." if waiting else "")
+    if done:
+        notify([{"id": f"papers:{today()}:{done}", "kind": "update", "link": "#/review/plan",
+                 "title": "Past papers analysed", "text": f"{done} papers read: your exam plans now weigh topics by them."}])
+    rep_rebuild("past papers analysed")
+
+
+def api_rep_papers(b):
+    s = b.get("subject")
+    papers = rep_papers(s)
+    found = rep_paper_files(s) if s in CONFIG["subjects"] else []
+    known = {p["file"] for p in papers}
+    return {"papers": [{k: p.get(k) for k in ("id", "subject", "file", "title", "year", "session", "status", "complete", "paper_type",
+                                              "has_mark_scheme", "reserved", "seen", "used", "analysed", "error", "minutes")}
+                       | {"questions": len(p.get("questions", [])),
+                          "needs_review": sum(bool(q.get("needs_review")) for q in p.get("questions", []))} for p in papers],
+            "not_analysed": [x["file"] for x in found if x["file"] not in known], "job": JOBS.get("rep_papers")}
+
+
+def api_rep_paper_get(b):
+    p = load(rep_file("papers", b["id"]), None)
+    if not p:
+        raise ValueError("Unknown paper.")
+    return p
+
+
+def api_rep_papers_analyse(b):
+    if not ai_ready():
+        raise GeminiError("Connect an AI first (Settings → AI engine).")
+    run_job("rep_papers", rep_analyse, b.get("subject"), 6)
+    return {"started": True}
+
+
+def api_rep_papers_mapping(b):
+    """The student's own topic and marks for a paper question: kept, never overwritten by a new analysis."""
+    with LOCK:
+        p = load(rep_file("papers", b["id"]), None)
+        if not p:
+            raise ValueError("Unknown paper.")
+        q = next((x for x in p["questions"] if x["number"] == b.get("number")), None)
+        if not q:
+            raise ValueError("Unknown question.")
+        tops = [x for x in b.get("topics") or [] if x.get("id") in TOPICS]
+        if not tops:
+            raise ValueError("Choose at least one topic.")
+        tot = sum(float(x.get("share") or 1) for x in tops)
+        q.update(topics=[{"id": x["id"], "share": round(float(x.get("share") or 1) / tot, 3)} for x in tops],
+                 subtopic=b.get("subtopic") or None, manual=True, needs_review=False, confidence=1.0)
+        if b.get("marks"):
+            q["marks"] = int(b["marks"])
+        save(rep_file("papers", p["id"]), p)
+        rep_bank_sync_papers(p["subject"])
+    threading.Thread(target=lambda: _quiet(rep_rebuild, "paper mapping changed"), daemon=True).start()
+    return {"ok": True}
+
+
+def api_rep_papers_mark(b):
+    """Reserve or release a paper for the final, or note that you've already seen it."""
+    with LOCK:
+        p = load(rep_file("papers", b["id"]), None)
+        if not p:
+            raise ValueError("Unknown paper.")
+        if "reserved" in b:
+            p["manual_reserve"] = bool(b["reserved"])
+            p["reserved"] = bool(b["reserved"])
+        if "seen" in b:
+            p["seen"] = bool(b["seen"])
+        save(rep_file("papers", p["id"]), p)
+        REP_CACHE["reserved"] = None
+        rep_bank_sync_papers(p["subject"])
+    threading.Thread(target=lambda: _quiet(rep_rebuild, "paper reserve changed"), daemon=True).start()
+    return {"ok": True}
+
+
+def api_rep_papers_final(b):
+    """Sit a reserved paper as a timed mock in Exam prep (maths and science): its own wording and marks."""
+    with LOCK:
+        p = load(rep_file("papers", b["id"]), None)
+        if not p or not p.get("reserved"):
+            raise ValueError("Only a paper kept for the final can be sat here.")
+        if subject_kind(p["subject"]) not in ("maths", "science"):
+            raise ValueError("Timed papers in Study Desk are for maths and science subjects. Sit this one on paper.")
+        qs = [q for q in p["questions"] if q.get("text")]
+        if not qs:
+            raise ValueError("This paper's questions couldn't be read. Open the original file instead.")
+        missing = [q["number"] for q in qs if q.get("needs_figure") or not q.get("text_complete", True)]
+        paper = {"title": p["title"], "time_minutes": p.get("minutes") or max(30, round(sum(int(q.get("marks") or 0) for q in qs) * 1.2)),
+                 "instructions": "An original past paper Study Desk kept for your final practice. "
+                                 + (f"Questions {', '.join(missing)} need the diagrams in the original file: "
+                                    f"{p['file'].rsplit('/', 1)[-1].removesuffix('.txt')}." if missing else ""),
+                 "questions": [{"n": i, "topic": ", ".join(TOPICS[x["id"]]["name"] for x in q["topics"] if x["id"] in TOPICS),
+                                "topic_id": max(q["topics"], key=lambda x: x["share"])["id"] if q["topics"] else None,
+                                "marks": int(q.get("marks") or 1), "question": f"({q['number']}) {q['text']}",
+                                "mark_scheme": q.get("mark_scheme") or "", "answer": ""} for i, q in enumerate(qs, 1)]}
+        paper["total"] = sum(q["marks"] for q in paper["questions"])
+        mocks = exam_load(p["subject"])
+        mid = uuid.uuid4().hex[:10]
+        mocks.insert(0, {"id": mid, "created": datetime.now().isoformat(timespec="minutes"), "status": "ready", "step": "",
+                         "options": {"topics": [], "count": 0, "difficulty": "real"}, "paper": paper, "origin": "reserved_paper",
+                         "paper_id": p["id"], "topics": sorted({q["topic"] for q in paper["questions"]})})
+        exam_save(p["subject"], mocks)
+        p.update(used=today(), reserved=False, manual_reserve=False, seen=True)
+        save(rep_file("papers", p["id"]), p)
+        REP_CACHE["reserved"] = None
+        rep_bank_sync_papers(p["subject"])
+    return {"subject": p["subject"], "mock": mid}
+
+
+# ----- plan, settings, units, mistakes -----
+def api_rep_plan(b):
+    with LOCK:
+        p = progress()
+        if exam_ids(p):
+            save("progress.json", p)
+        st = rep_sync(rep_state(), p)
+        e = next((x for x in p.get("exams", []) if x.get("id") == b.get("exam")), None)
+        if not e:
+            raise ValueError("Unknown exam.")
+        if e.get("subject") not in CONFIG["subjects"]:
+            raise ValueError("Choose this exam's subject in Settings first.")
+        if "include" in b or "exclude" in b:
+            st["scope"][e["id"]] = {"include": [t for t in b.get("include", []) if t in TOPICS],
+                                    "exclude": [t for t in b.get("exclude", []) if t in TOPICS]}
+        plan = rep_plan(e, st, "scope changed" if "include" in b or "exclude" in b else "")
+        rep_save(st)
+    plan["topics"] = [{"id": t, "name": v["name"], "start": v.get("start"), "in": t in plan["scope"]}
+                      for t, v in TOPICS.items() if v["subject"] == e["subject"]]
+    plan["unit_names"] = {k: (u["names"]["topic"] + (f": {u['names']['sub']}" if u["names"].get("sub") else ""))
+                          for k, u in st["units"].items() if k in plan["weights"]}
+    return plan
+
+
+def api_rep_settings(b):
+    with LOCK:
+        st = rep_state()
+        s = st["settings"]
+        if "minutes" in b:
+            s["minutes"] = max(5, min(int(b["minutes"]), 300))
+        if "rest_days" in b:
+            s["rest_days"] = sorted({int(x) for x in b["rest_days"] if 0 <= int(x) <= 6})[:6]
+        if "target" in b:
+            s["target"] = round(REP.clamp(float(b["target"]), *REP.MODEL["target_range"]), 3)
+        if "reserve" in b:
+            s["reserve"] = max(1, min(int(b["reserve"]), 3))
+        rep_save(st)
+    threading.Thread(target=lambda: _quiet(rep_rebuild, "settings changed"), daemon=True).start()
+    return {"settings": s}
+
+
+def api_rep_unit(b):
+    """Suspend or restore a unit, move an orphaned unit's history onto another unit, or assign a mock result
+    that couldn't be matched to one subtopic."""
+    act = b.get("action")
+    with LOCK:
+        st = rep_sync(rep_state(), progress())
+        if act == "assign":
+            res = next((r for r in st["unassigned"] if r["id"] == b.get("id")), None)
+            key = b.get("to")
+            if not res or key not in st["units"]:
+                raise ValueError("Choose the subtopic it belongs to.")
+            st["unassigned"].remove(res)
+            u = st["units"][key]
+            rep_record(st, key, {"source": res["source"], "score": res["score"], "max": res["max"],
+                                 "pct": round(res["score"] / res["max"], 3) if res["max"] else 0, "check": "ai",
+                                 "status": "graded", "manual": True},
+                       REP.suggest_grade(res["score"] / res["max"] if res["max"] else 0), owner_records=False)
+            rep_save(st)
+            return {"ok": True, "unit": st["units"][key]}
+        u = st["units"].get(b.get("key"))
+        if not u:
+            raise ValueError("Unknown unit.")
+        if act == "suspend":
+            u["state_before"], u["state"] = u.get("state"), "suspended"
+        elif act == "relearned":                  # "I've learnt it again": a short check brings it back into review
+            if u.get("state") != "needs_relearning":
+                raise ValueError("This part isn't waiting to be learnt again.")
+            u.update(state="review", next_due=today(), relearned=today())
+        elif act == "restore":
+            u["state"] = u.pop("state_before", None) or ("review" if u.get("stability") is not None else "diagnostic")
+        elif act == "rebind":
+            to = st["units"].get(b.get("to"))
+            if u.get("state") != "orphaned" or not to:
+                raise ValueError("Only an orphaned unit's history can be moved, onto a unit of the programme.")
+            if to.get("stability") is None:
+                for k in ("stability", "difficulty", "last_review", "next_due", "reps", "lapses", "again_streak"):
+                    if k in u:
+                        to[k] = u[k]
+                to["state"] = "review"
+            u["rebound_to"] = to["key"]
+        else:
+            raise ValueError("unknown action")
+        rep_save(st)
+    return {"ok": True}
+
+
+def api_rep_mistakes(b):
+    """Answers that went wrong or were hard, newest first, with the question and when it comes back."""
+    st = rep_state()
+    subject = b.get("subject")
+    out = []
+    for f in (REP_DIR / "history").glob("*.json"):
+        tid = None
+        bank = None
+        for a in read_json(f, {}).get("attempts", []):
+            if a.get("final") not in ("again", "hard"):
+                continue
+            u = st["units"].get(a["unit"], {})
+            if subject and u.get("subject") != subject:
+                continue
+            if tid != u.get("tid"):
+                tid, bank = u.get("tid"), {q["id"]: q for q in rep_questions(u.get("tid"))} if u.get("tid") else {}
+            q = bank.get(a.get("question_id"), {})
+            out.append({"at": a["at"], "unit": a["unit"], "subject": u.get("subject"),
+                        "name": (u.get("names") or {}).get("topic", "") + (f": {u['names']['sub']}" if (u.get("names") or {}).get("sub") else ""),
+                        "grade": a["final"], "score": a.get("score"), "max": a.get("max"), "source": a.get("source"),
+                        "question": q.get("question") or "", "file": q.get("source") or "", "feedback": a.get("feedback") or "",
+                        "next_due": u.get("next_due"), "state": u.get("state")})
+    out.sort(key=lambda x: x["at"], reverse=True)
+    return {"mistakes": out[:300], "unassigned": st["unassigned"][-50:]}
+
+
+def api_rep_metrics(_):
+    """How the system works for this student (to check the feature, not to push the student)."""
+    act = load("activity.json", {"events": []}).get("events", [])
+    sessions = [e for e in act if e.get("type") == "repetition_session"]
+    attempts = []
+    for f in (REP_DIR / "history").glob("*.json"):
+        attempts += read_json(f, {}).get("attempts", [])
+    by_grade = {}
+    for g in REP.GRADES:
+        rows = [a for a in attempts if a.get("final") == g and a.get("ok") is not None]
+        nxt = []
+        for a in rows:                                 # was the next answer on the same unit remembered?
+            later = [b for b in attempts if b["unit"] == a["unit"] and b["at"] > a["at"] and b.get("ok") is not None]
+            if later:
+                nxt.append(min(later, key=lambda b: b["at"])["ok"])
+        by_grade[g] = {"answers": len(rows), "next_recalled": round(sum(nxt) / len(nxt), 3) if nxt else None}
+    pred = [(a["predicted"], a["ok"]) for a in attempts if a.get("predicted") is not None and a.get("ok") is not None]
+    papers = rep_papers()
+    qs = [q for t in TOPICS for q in rep_questions(t)]
+    days = Counter(e["ts"][:10] for e in sessions)
+    return {"sessions": len(sessions), "complete": sum(e.get("status") == "complete" for e in sessions),
+            "minutes_done": round(sum(float(e.get("minutes") or 0) for e in sessions), 1), "days": len(days),
+            "planned_minutes": rep_state()["settings"]["minutes"], "actual_capacity": rep_capacity(),
+            "by_grade": by_grade, "auto_vs_ai": dict(Counter(a.get("check") for a in attempts)),
+            "forecast_error": round(sum(abs(p - o) for p, o in pred) / len(pred), 3) if pred else None,
+            "relearned": sum(e.get("type") == "repetition_relearning" for e in act),
+            "pending_marking": sum(1 for f in (REP_DIR / "sessions").glob("*.json") for it in read_json(f, {}).get("items", [])
+                                   if (it.get("attempt") or {}).get("status") == "pending_marking" and not it.get("done")),
+            "questions": len(qs), "questions_unverified": sum(q["type"] == "written" and not q.get("verified") for q in qs),
+            "questions_needing_review": sum(bool(q.get("needs_review")) for q in qs),
+            "paper_questions": sum(len(p.get("questions", [])) for p in papers),
+            "paper_questions_corrected": sum(bool(q.get("manual")) for p in papers for q in p.get("questions", []))}
+
+
+def api_rep_state(_):
+    """A short summary for the Review pages (the bank, histories and calendars load separately)."""
+    with LOCK:
+        p = progress()
+        if exam_ids(p):
+            save("progress.json", p)
+        st = rep_sync(rep_state(), p)
+        rep_save(st)
+    plans = []
+    for e in sorted(rep_exams(p), key=lambda e: e["date"]):
+        pl = load(rep_file("plans", e["id"]), None)
+        plans.append({k: e.get(k) for k in ("id", "name", "subject", "date")}
+                     | ({k: pl.get(k) for k in ("phase", "coverage", "forecast", "realistic", "short_minutes", "extra_per_day",
+                                                 "days_left", "evidence", "built")} if pl else {}))
+    counts = Counter(u.get("state") for u in st["units"].values())
+    return {"settings": st["settings"], "model": REP.MODEL["version"], "personal": st["personal"], "exams": plans,
+            "no_subject": [e["name"] for e in p.get("exams", []) if e.get("subject") not in CONFIG["subjects"]],
+            "units": dict(counts), "questions": sum(len(rep_questions(t)) for t in TOPICS),
+            "jobs": {k: JOBS.get(k) for k in ("rep_prepare", "rep_papers")}, "ai": ai_ready(),
+            "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]}
+
+
+def api_rep_topics(_):
+    """Every unit: how strong it is now, when it's next, mistakes and weight. No made-up numbers for units
+    without data."""
+    with LOCK:
+        p = progress()
+        st = rep_sync(rep_state(), p)
+        rep_save(st)
+        _, exams_of, weights = rep_targets(st, p)
+    out = []
+    for k, u in st["units"].items():
+        r = REP.recall_on(u, today())
+        out.append({"key": k, "tid": u["tid"], "sid": u.get("sid"), "subject": u.get("subject"), "names": u.get("names"),
+                    "state": u.get("state"), "recall": round(r, 3) if r is not None else None,
+                    "next_due": u.get("next_due"), "lapses": u.get("lapses", 0), "reps": u.get("reps", 0),
+                    "stability": u.get("stability"), "why": u.get("why") or u.get("relearn_reason"),
+                    "weight": round(sum(weights.get((e["id"], k), 0) for e in exams_of.get(k, [])), 4),
+                    "exams": [e["name"] for e in exams_of.get(k, [])], "rebound_to": u.get("rebound_to")})
+    out.sort(key=lambda x: (x["subject"] or "", TOPICS.get(x["tid"], {}).get("start", ""), x["key"]))
+    return {"units": out}
+
+
+def rep_summary():
+    """The small part for /api/state (Today, Do next, navigation): cached for a minute."""
+    if REP_CACHE["summary"] and time.time() - REP_CACHE["at"] < 60 and REP_CACHE["summary"]["day"] == today():
+        return REP_CACHE["summary"]
+    try:
+        with LOCK:
+            q = rep_due()
+        plans = [load(rep_file("plans", e["id"]), None) for e in rep_exams(progress())]
+        risk = [pl for pl in plans if pl and not pl.get("realistic")]
+        s = {"day": today(), "items": len(q["items"]), "minutes": q["minutes"], "moved": q["moved_to_later"],
+             "nearest": q["nearest"], "learn_next": q["learn_next"][:1], "relearn": len(q["relearn"]),
+             "short": [{"exam": pl["exam"]["name"], "minutes": pl["short_minutes"]} for pl in risk]}
+    except Exception as e:                        # the review must never break the rest of the app
+        print("repetition summary:", type(e).__name__, e, flush=True)
+        s = {"day": today(), "items": 0, "minutes": 0, "error": True}
+    REP_CACHE.update(summary=s, at=time.time())
+    return s
+
+
+def rep_text():
+    """The plan in a few lines for the assistant, so it doesn't invent a different schedule."""
+    s = rep_summary()
+    lines = [f"Today's review queue: {s.get('items', 0)} items, about {round(s.get('minutes', 0))} min."]
+    for e in rep_exams(progress()):
+        pl = load(rep_file("plans", e["id"]), None)
+        if pl:
+            lines.append(f"- {e['name']} ({e['date']}, {pl['days_left']} days, phase {pl['phase']}): coverage "
+                         f"{round(100 * pl['coverage'])}%, memory forecast "
+                         + (f"{round(100 * pl['forecast'])}%" if pl.get("forecast") is not None else "not enough data")
+                         + ("" if pl.get("realistic") else f", about {pl['short_minutes']} min don't fit"))
+    return "\n".join(lines)
+
+
+def rep_loop():
+    """Once a day: plans rebuilt (missed days are spread again); weekly: the personal forgetting speed; and, when an
+    AI is connected, a few new questions and past papers, so the queue has fresh questions."""
+    time.sleep(90)
+    while True:
+        try:
+            rep_rebuild("new day")
+            rep_calibrate()
+            if ai_ready() and rep_exams(progress()):
+                if JOBS.get("rep_papers", {}).get("state") != "running":
+                    rep_analyse_safely()
+                if JOBS.get("rep_prepare", {}).get("state") != "running":
+                    JOBS["rep_prepare"] = {"state": "running", "step": "Starting"}
+                    try:
+                        rep_prepare(4)
+                        JOBS["rep_prepare"]["state"] = "done"
+                    except Exception as e:
+                        JOBS["rep_prepare"].update(state="error", error=str(e)[:300])
+        except Exception as e:
+            print("repetition loop:", type(e).__name__, e, flush=True)
+        time.sleep(6 * 3600)
+
+
+def rep_analyse_safely():
+    JOBS["rep_papers"] = {"state": "running", "step": "Starting"}
+    try:
+        rep_analyse(None, 3)
+        JOBS["rep_papers"]["state"] = "done"
+    except Exception as e:
+        JOBS["rep_papers"].update(state="error", error=str(e)[:300])
+
+
+def rep_calibrate():
+    """At most once a week, and only with 200+ usable answers: a personal factor accepted only if it predicts the
+    later answers better. Past results are never rewritten."""
+    with LOCK:
+        st = rep_state()
+        per = st["personal"]
+        if per.get("checked") and (date.today() - date.fromisoformat(per["checked"])).days < REP.MODEL["calibration"]["every_days"]:
+            return
+        rows = []
+        for f in (REP_DIR / "history").glob("*.json"):
+            rows += [a for a in read_json(f, {}).get("attempts", []) if a.get("ok") is not None and a.get("source") == "review"]
+        rows.sort(key=lambda a: a["at"])
+        new = REP.calibrate(rows, per["factor"])
+        per["checked"] = today()
+        if new is not None and new != per["factor"]:
+            per.update(factor=new, version=per.get("version", 0) + 1, previous=per["factor"])
+            log_event("repetition_calibrated", None, factor=new)
+        rep_save(st)
+
+
+def rep_mock_marked(subject, mid):
+    """After a mock is marked: questions tied to one topic (without subtopics) update its memory; a topic with
+    subtopics waits for the student to say which subtopic. Progress gets one entry per topic, once per mock."""
+    with LOCK:
+        mocks = exam_load(subject)
+        m = next((x for x in mocks if x["id"] == mid), None)
+        if not m or m.get("rep_recorded") or not m.get("result"):
+            return
+        st = rep_sync(rep_state(), progress())
+        per_topic = defaultdict(lambda: [0.0, 0])
+        got = {r["n"]: r for r in m["result"]["results"]}
+        for q in m["paper"]["questions"]:
+            tid = q.get("topic_id")
+            r = got.get(q["n"])
+            if not tid or tid not in TOPICS or not r:
+                continue
+            per_topic[tid][0] += r["score"]
+            per_topic[tid][1] += q["marks"]
+            subs = [u for u in st["units"].values() if u["tid"] == tid and u.get("sid") and u.get("state") != "orphaned"]
+            if subs:
+                st["unassigned"].append({"id": uuid.uuid4().hex[:8], "tid": tid, "source": "mock", "mock": mid,
+                                         "n": q["n"], "question": q["question"][:400], "score": r["score"], "max": q["marks"],
+                                         "at": today(), "subs": [u["key"] for u in subs]})
+            elif tid in st["units"]:
+                rep_record(st, tid, {"source": "mock", "score": r["score"], "max": q["marks"],
+                                     "pct": round(r["score"] / q["marks"], 3) if q["marks"] else 0, "check": "ai",
+                                     "status": "graded", "feedback": r.get("feedback", "")[:600]},
+                           REP.suggest_grade(r["score"] / q["marks"] if q["marks"] else 0), owner_records=False)
+        p = progress()
+        for tid, (sc, mx) in per_topic.items():
+            record_study(p, tid, sc, mx)
+        save("progress.json", p)
+        st["unassigned"] = st["unassigned"][-200:]
+        rep_save(st)
+        m["rep_recorded"] = today()
+        exam_save(subject, mocks)
+
+
+def mock_topic_ids(paper, tids):
+    """The topic of each mock question by its label, only when exactly one topic matches."""
+    for q in paper.get("questions", []):
+        label = str(q.get("topic", "")).lower()
+        hits = [t for t in tids if TOPICS[t]["name"].lower() in label or (TOPICS[t].get("code") or "~").lower() in label]
+        if len(hits) == 1:
+            q["topic_id"] = hits[0]
+
+
 # ---------- updates (the installed app only): replace the code, never the data ----------
 # Mac: Study-Desk-<v>.zip holds Study Desk.app. Windows: Study-Desk-<v>-windows.zip holds "Study Desk/study-app".
 UPDATE_REPO = os.environ.get("STUDY_REPO", "akylbek10/studydesk")     # Study Desk for everyone: its public repository (releases)
@@ -6281,6 +7704,28 @@ ROUTES = {
     ("GET", "/api/setup"): api_setup,
     ("POST", "/api/setup/name"): api_setup_name,
     ("POST", "/api/setup/centre"): api_setup_centre,
+    ("GET", "/api/repetition/state"): api_rep_state,
+    ("GET", "/api/repetition/due"): api_rep_due,
+    ("GET", "/api/repetition/topics"): api_rep_topics,
+    ("POST", "/api/repetition/plan"): api_rep_plan,
+    ("POST", "/api/repetition/settings"): api_rep_settings,
+    ("POST", "/api/repetition/session/start"): api_rep_session_start,
+    ("POST", "/api/repetition/session/get"): api_rep_session_get,
+    ("POST", "/api/repetition/session/hint"): api_rep_hint,
+    ("POST", "/api/repetition/session/answer"): api_rep_answer,
+    ("POST", "/api/repetition/session/grade"): api_rep_grade,
+    ("POST", "/api/repetition/session/finish"): api_rep_finish,
+    ("POST", "/api/repetition/unit/status"): api_rep_unit,
+    ("GET", "/api/repetition/metrics"): api_rep_metrics,
+    ("POST", "/api/repetition/mistakes"): api_rep_mistakes,
+    ("POST", "/api/repetition/papers"): api_rep_papers,
+    ("POST", "/api/repetition/papers/get"): api_rep_paper_get,
+    ("POST", "/api/repetition/papers/mapping"): api_rep_papers_mapping,
+    ("POST", "/api/repetition/papers/mark"): api_rep_papers_mark,
+    ("POST", "/api/repetition/questions/prepare"): api_rep_prepare,
+    ("POST", "/api/repetition/mark"): api_rep_mark,
+    ("POST", "/api/repetition/papers/analyse"): api_rep_papers_analyse,
+    ("POST", "/api/repetition/papers/final"): api_rep_papers_final,
     ("POST", "/api/uninstall"): api_uninstall,
     ("POST", "/api/setup/agy"): api_setup_agy,
     ("POST", "/api/setup/courses"): api_setup_courses,
@@ -6371,6 +7816,7 @@ TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".s
 MAC_ROUTES = {api_ai_provider, api_ai_cli, api_ai_engine, api_ai_rebuild, api_file_view, api_work_save, api_file_open, api_agent, api_compass, api_handoff, api_handoff_result,
               api_handoff_open, api_files_sort, api_files_assign, api_files_check, api_sync_start, api_settings,
               api_class_start, api_class_stop, api_class_redo, api_class_delete, api_setup_name, api_setup_centre, api_uninstall, api_setup_agy,
+              api_rep_prepare, api_rep_mark, api_rep_papers_analyse, api_rep_papers_final, api_rep_answer,
               api_setup_courses, api_setup_programme, api_setup_done, api_compass_connect, api_update, api_timetable_image,
               api_compass_push, api_compass_helper, api_onedrive, api_outlook, api_compass_file,
               api_assistant_attach}
@@ -6587,6 +8033,7 @@ if __name__ == "__main__":
     threading.Thread(target=onedrive_soon, daemon=True).start()
     threading.Thread(target=lambda: _quiet(after_update), daemon=True).start()
     threading.Thread(target=plan_loop, daemon=True).start()
+    threading.Thread(target=rep_loop, daemon=True).start()
     _quiet(ensure_helper)                         # an update brings a new helper: put it where Chrome loads it from
     _quiet(class_resume)                          # one bad recording file must not stop the server from starting
     if LAN:

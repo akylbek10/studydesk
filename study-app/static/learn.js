@@ -358,7 +358,7 @@ function runTest(sub, qs, difficulty, next) {
     const correct = qs.filter((q, j) => picked[j] === q.answer_index).length;
     let res;
     sending = true;
-    try { res = await api("/api/learn/submit", { topic: LS.tid, sub: LS.sid, total: qs.length, correct, difficulty }); }
+    try { res = await api("/api/learn/submit", { topic: LS.tid, sub: LS.sid, total: qs.length, correct, difficulty, questions: qs }); }
     catch (e) { toast(e.message); return; }
     finally { sending = false; }
     current.keys = null;

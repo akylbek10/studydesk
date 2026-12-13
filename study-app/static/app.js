@@ -183,13 +183,13 @@ document.addEventListener("scroll", () => { tip.hidden = true; }, true);
 
 /* ---------- navigation chrome ---------- */
 function navHTML() {
-  const due = S.due_total ? `<span class="count" aria-label="${S.due_total} due">${S.due_total}</span>` : "";
+  const due = reviewCount() ? `<span class="count" aria-label="${reviewCount()} due">${reviewCount()}</span>` : "";
   $("#nav-main").innerHTML = `
     <a class="nav-link" href="#/today" data-nav="today">${icon("today")}Today</a>
     <a class="nav-link" href="#/progress" data-nav="progress">${icon("target")}Progress</a>
     <a class="nav-link" href="#/program" data-nav="program">${icon("layers")}Programme</a>
     <a class="nav-link" href="#/timetable" data-nav="timetable">${icon("clock")}Timetable</a>
-    <a class="nav-link" href="#/review" data-nav="review">${icon("cards")}Flashcards${due}</a>
+    <a class="nav-link" href="#/review" data-nav="review">${icon("cards")}Review${due}</a>
     <a class="nav-link" href="#/files" data-nav="files">${icon("file")}Files check</a>
     <a class="nav-link" href="#/profile" data-nav="profile">${icon("user")}Profile</a>`;
   $("#nav-subjects").innerHTML = S.subjects.map(s =>
@@ -198,10 +198,12 @@ function navHTML() {
   $("#tabbar").innerHTML = `
     <a href="#/today" data-nav="today">${icon("today")}Today</a>
     <a href="#/progress" data-nav="progress">${icon("target")}Progress</a>
-    <a href="#/review" data-nav="review">${icon("cards")}Cards${S.due_total ? `<span class="count">${S.due_total}</span>` : ""}</a>
+    <a href="#/review" data-nav="review">${icon("cards")}Review${reviewCount() ? `<span class="count">${reviewCount()}</span>` : ""}</a>
     <a href="#/profile" data-nav="profile">${icon("user")}Profile</a>
     <button type="button" data-open-assistant>${icon("sparkles")}Assistant</button>`;
 }
+// what Review has for today: the planned queue (questions and cards), or the due cards when there's no plan yet
+const reviewCount = () => S.repetition && !S.repetition.error ? S.repetition.items : S.due_total;
 function setNav(key, title) {
   $$("[data-nav]").forEach(a => {
     const on = a.dataset.nav === key || (key.startsWith("subject:") && a.dataset.nav === "subjects");
@@ -813,7 +815,7 @@ function panePractice(t) {
     if (!answer && !q.image) { toast("Write an answer or add a photo first."); $(".ans", card).focus(); return; }
     busy(b, true, "Marking");
     try {
-      q.result = await api("/api/practice/mark", { topic: t.id, question: q.question, marks: q.marks, mark_scheme: q.mark_scheme, answer, image: q.image });
+      q.result = await api("/api/practice/mark", { topic: t.id, id: q.id, question: q.question, marks: q.marks, mark_scheme: q.mark_scheme, answer, image: q.image });
       delete q.image; save(); await refresh(); draw();
       toast(`Marked. ${t.name} confidence is now ${q.result.confidence.toFixed(1)}/5`);
     } catch (err) { toast(err.message); busy(b, false); }
@@ -1202,12 +1204,12 @@ function renderSettings() {
   $("#addexam").onclick = () => $("#exams").insertAdjacentHTML("beforeend", examRow({ subject: "", name: "", date: S.today }));
   $("#exams").onclick = e => { if (e.target.closest(".rm")) e.target.closest(".exam-row").remove(); };
   $("#saveexams").onclick = async () => {
-    const exams = $$(".exam-row").map(r => ({ subject: $(".es", r).value, name: $(".en", r).value.trim(), date: $(".ed", r).value }));
+    const exams = $$(".exam-row").map(r => ({ id: r.dataset.id || undefined, subject: $(".es", r).value, name: $(".en", r).value.trim(), date: $(".ed", r).value }));
     try { await api("/api/settings", { exams }); await refresh(); toast("Exam dates saved"); } catch (err) { toast(err.message); }
   };
   $$("[data-theme]", view).forEach(b => b.onclick = () => { store.set("theme", b.dataset.theme); applyTheme(); renderSettings(); });
 }
-const examRow = e => `<div class="exam-row" style="display:flex;gap:8px;flex-wrap:wrap">
+const examRow = e => `<div class="exam-row" data-id="${esc(e.id || "")}" style="display:flex;gap:8px;flex-wrap:wrap">
   <select class="es" aria-label="Subject">${["", ...S.subjects.map(s => s.name)].map(s => `<option value="${esc(s)}" ${s === e.subject ? "selected" : ""}>${esc(s || "Other")}</option>`).join("")}</select>
   <input type="text" class="en" value="${esc(e.name)}" placeholder="Exam name" aria-label="Exam name" style="flex:1;min-width:180px">
   <input type="date" class="ed" value="${esc(e.date)}" aria-label="Exam date" style="width:auto">
@@ -1521,7 +1523,7 @@ async function route() {
     else if (page === "program") await renderProgram();
     else if (page === "progress") renderProgress();
     else if (page === "files") await renderFilesCheck();
-    else if (page === "review") await renderReview(a);
+    else if (page === "review") await renderRepetition(a, b);
     else if (page === "profile") await renderProfile();
     else if (page === "settings") renderSettings();
     else if (page === "file") await renderFile(decodeURIComponent(a));
@@ -1539,7 +1541,7 @@ function navKeyFor(page, a) {
   if (page === "subject") return ["subject:" + a, a];
   if (page === "week") return ["program", a ? `Week ${a}` : "Programme"];
   if (page === "topic" || page === "learn") { const t = topicById(a); return t ? ["subject:" + t.subject, t.name] : ["today", "Today"]; }
-  const titles = { progress: "Progress", program: "Programme", files: "Files check", timetable: "Timetable", subjects: "Subjects", review: "Flashcards", profile: "Profile", settings: "Settings" };
+  const titles = { progress: "Progress", program: "Programme", files: "Files check", timetable: "Timetable", subjects: "Subjects", review: "Review", profile: "Profile", settings: "Settings" };
   return [titles[page] ? page : "today", titles[page] || "Today"];
 }
 applyTheme();

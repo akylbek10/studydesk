@@ -7,7 +7,7 @@ cd "${0:A:h}/.."                                   # study-app
 VERSION=$(cat VERSION)
 OUT="dist/win/Study Desk"
 rm -rf dist/win "dist/Study-Desk-$VERSION-windows.zip" && mkdir -p "$OUT/study-app/winapp"
-for f in server.py paths.py desktop.py centre.py html_docx.py cloud.py sync.py compass.py onedrive.py outlook.py \
+for f in server.py paths.py desktop.py centre.py html_docx.py repetition.py cloud.py sync.py compass.py onedrive.py outlook.py \
          extract_text.py setup_topics.py pyproject.toml uv.lock VERSION; do
   cp "$f" "$OUT/study-app/"
 done

@@ -79,7 +79,10 @@ function doNextHTML() {
   }
   if (s.toConfirm[0]) { const t = s.toConfirm[s.toConfirm.length - 1]; steps.push({ what: `Confirm ${t.name}`, why: `You studied it ${t.studied_on ? relDay(t.studied_on) : ""} but haven't proved it yet. ${S.pass_mark}% in an 8-question check confirms it.`, href: `#/topic/${t.id}/check`, cta: "Take the check" }); }
   if (!untouched && s.behind[0]) { const t = s.behind[0]; steps.push({ what: `Catch up: ${t.name}`, why: `${SHORT[t.subject]}, taught in ${weeksLabel(t).toLowerCase()}. ${plural(s.behind.length, "topic")} behind in total.`, href: `#/learn/${t.id}`, cta: "Learn it" }); }
-  if (S.due_total) steps.push({ what: `Review ${plural(S.due_total, "flashcard")}`, why: `Due today. About ${Math.max(1, Math.round(S.due_total * 12 / 60))} min.`, href: "#/review", cta: "Start review" });
+  const rp = S.repetition;
+  if (rp && !rp.error && rp.items) steps.push({ what: `Today's review: ${plural(rp.items, "item")}`, why: `About ${Math.max(1, Math.round(rp.minutes))} min of questions and cards, planned back from ${rp.nearest ? `${rp.nearest.name} (in ${plural(rp.nearest.days, "day")})` : "your exams"}.${rp.short?.length ? ` ${rp.short[0].exam}: the plan doesn't fit.` : ""}`, href: "#/review/today", cta: "Start review" });
+  else if (rp && !rp.error && rp.learn_next?.length) { const u = rp.learn_next[0]; steps.push({ what: `Learn next: ${u.name}`, why: "Not studied yet and in an exam; a short check after it starts its reviews.", href: u.sid ? `#/learn/${u.tid}/${u.sid}` : `#/learn/${u.tid}`, cta: "Learn it" }); }
+  else if (S.due_total) steps.push({ what: `Review ${plural(S.due_total, "flashcard")}`, why: `Due today. About ${Math.max(1, Math.round(S.due_total * 12 / 60))} min.`, href: "#/review/cards", cta: "Start review" });
   if (!steps.length) return `<div class="rows empty-note"><b>You're up to date</b>Nothing behind and nothing waiting for a check.</div>`;
   return `<ol class="plan rows">${steps.slice(0, 4).map(x => `<li><div><div class="what">${esc(x.what)}</div><div class="why">${esc(x.why)}</div></div>${
     `<a class="btn sm" href="${x.href}">${esc(x.cta)}</a>`}</li>`).join("")}</ol>`;
@@ -178,7 +181,7 @@ function paneCheck(t) {
       const correct = qs.filter((q, j) => picked[j] === q.answer_index).length;
       let res;
       sending = true;
-      try { res = await api("/api/check/submit", { topic: t.id, total: qs.length, correct }); } catch (e) { toast(e.message); return; }
+      try { res = await api("/api/check/submit", { topic: t.id, total: qs.length, correct, questions: qs.map((q, j) => ({ ...q, chosen: picked[j] })) }); } catch (e) { toast(e.message); return; }
       finally { sending = false; }
       current.keys = null; pane.onclick = null;
       results(qs, picked, res);
