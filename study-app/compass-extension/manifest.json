@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Study Desk: Compass",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Reads your Compass timetable, class news and learning tasks in your own signed-in Chrome and gives them to Study Desk on this computer. Nothing goes anywhere else.",
   "host_permissions": [
     "https://*.compass.education/*",
