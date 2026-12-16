@@ -190,6 +190,7 @@ function navHTML() {
     <a class="nav-link" href="#/program" data-nav="program">${icon("layers")}Programme</a>
     <a class="nav-link" href="#/timetable" data-nav="timetable">${icon("clock")}Timetable</a>
     <a class="nav-link" href="#/review" data-nav="review">${icon("cards")}Review${due}</a>
+    <a class="nav-link" href="#/exams" data-nav="exams">${icon("pen")}Exams</a>
     <a class="nav-link" href="#/files" data-nav="files">${icon("file")}Files check</a>
     <a class="nav-link" href="#/profile" data-nav="profile">${icon("user")}Profile</a>`;
   $("#nav-subjects").innerHTML = S.subjects.map(s =>
@@ -368,8 +369,8 @@ function renderSubjects() {
 function renderSubject(name, tab, mockId) {
   const s = S.subjects.find(x => x.name === name);
   if (!s) return renderSubjects();
-  const exams = s.kind === "maths" || s.kind === "science";       // mock tests: maths and science papers for now
-  if (tab !== "exam" || !exams) tab = "topics";
+  if (tab === "exam") { location.replace(`#/exams/${encodeURIComponent(name)}${mockId ? "/" + mockId : ""}`); return; }   // Exam prep moved to Exams
+  tab = "topics";
   setNav("subject:" + name, name);
   const f = subjectFacts(s);
   const exam = S.exams.filter(e => e.subject === name && e.date >= S.today).sort((a, b) => a.date.localeCompare(b.date))[0];
@@ -380,9 +381,8 @@ function renderSubject(name, tab, mockId) {
       <p class="sub">${f.tt.length} of ${s.topics.length} ${esc(S.term?.name || "")} topics taught.${f.avg ? ` Average confidence ${f.avg}/5 across ${plural(f.rated.length, "rated topic")}.` : " No topics rated yet."}${exam ? ` ${esc(exam.name)} ${relDay(exam.date)}.` : ""}</p>
     </div></div>
     ${keyNotice()}
-    ${exams ? `<nav class="tabs" aria-label="Subject sections">${[["topics", "Topics", "layers", ""], ["exam", "Exam prep", "target", "/exam"]].map(([k, l, ic, path]) =>
-      `<a href="#/subject/${encodeURIComponent(name)}${path}" ${k === tab ? 'aria-current="page"' : ""}>${icon(ic)}${l}</a>`).join("")}</nav>` : ""}
-    ${tab === "exam" ? `<div id="pane"></div>` : `
+    <nav class="tabs" aria-label="Subject sections"><a href="#/subject/${encodeURIComponent(name)}" aria-current="page">${icon("layers")}Topics</a><a href="#/exams/${encodeURIComponent(name)}">${icon("pen")}Exams and mock tests</a></nav>
+    ${`
     ${fileSearchHTML("sf-q", `Search ${name} files by name or by words inside them`)}
     <div id="sf-found" class="section" hidden></div>
     <div class="table-wrap" id="sf-table"><table>
@@ -397,7 +397,6 @@ function renderSubject(name, tab, mockId) {
           <td class="num">${t.cards ? `${t.cards}${t.due ? `<div class="small" style="color:var(--pen)">${t.due} due</div>` : ""}` : `<span class="faint">0</span>`}</td>
           <td>${t.last ? esc(relDay(t.last)) : `<span class="faint">Never</span>`}</td>
         </tr>`).join("")}</tbody></table></div>`}`;
-  if (tab === "exam") return mockId ? renderMock(s, mockId) : paneExam(s);
   $$("tr.link", view).forEach(tr => tr.addEventListener("click", e => { if (!e.target.closest("a")) location.hash = tr.dataset.href; }));
   wireFileSearch("sf-q", { subject: name }, $("#sf-found"), show => { $("#sf-table").hidden = !show; });
 }
@@ -475,8 +474,8 @@ async function paneExam(s) {
   if (data.mocks.some(m => m.status === "writing" || m.status === "marking")) examPollLater(hash, () => paneExam(s));
 }
 function mockRowHTML(s, m) {
-  const o = m.options || {}, href = `#/subject/${encodeURIComponent(s.name)}/exam/${m.id}`;
-  const what = [o.topics?.length ? (m.topics?.length ? m.topics.map(t => t.replace(/^[^:]+:\s*/, "").replace(/\s*\(.*\)$/, "")).join(", ") : plural(o.topics.length, "topic")) : "Whole test",
+  const o = m.options || {}, href = `#/exams/${encodeURIComponent(s.name)}/${m.id}`;
+  const what = [o.assessment ? `Practice version of ${o.name || "a test"}` : o.topics?.length ? (m.topics?.length ? m.topics.map(t => t.replace(/^[^:]+:\s*/, "").replace(/\s*\(.*\)$/, "")).join(", ") : plural(o.topics.length, "topic")) : "Whole test",
     MOCK_DIFF[o.difficulty] || "", m.questions ? `${plural(m.questions, "question")}, ${m.total} marks, ${m.minutes} min` : ""].filter(Boolean);
   const side = m.status === "writing" ? `<span class="tag soon"><span class="spinner" aria-hidden="true"></span>${esc(m.step || "Writing")}</span>`
     : m.status === "marking" ? `<span class="tag soon"><span class="spinner" aria-hidden="true"></span>Marking</span>`
@@ -513,7 +512,7 @@ async function renderMock(s, id) {
   const hash = location.hash, pane = $("#pane");
   let m;
   try { m = await api("/api/exam/get", { subject: s.name, id }); }
-  catch (err) { pane.innerHTML = `<div class="rows empty"><h3>Couldn't open this mock test</h3><p>${esc(err.message)}</p><p><a href="#/subject/${encodeURIComponent(s.name)}/exam">Back to exam prep</a></p></div>`; return; }
+  catch (err) { pane.innerHTML = `<div class="rows empty"><h3>Couldn't open this mock test</h3><p>${esc(err.message)}</p><p><a href="#/exams/${encodeURIComponent(s.name)}">Back to Exams</a></p></div>`; return; }
   if (location.hash !== hash) return;
   if (m.status === "writing") { pane.innerHTML = `<div class="rows empty"><h3><span class="spinner" aria-hidden="true"></span> ${esc(m.step || "Writing")}</h3><p>Still being written. This page updates by itself.</p></div>`; return examPollLater(hash, () => renderMock(s, id)); }
   if (m.status === "error" || !m.paper) { pane.innerHTML = `<div class="rows empty"><h3>This mock test failed</h3><p>${esc(m.error || "")}</p></div>`; return; }
@@ -522,9 +521,9 @@ async function renderMock(s, id) {
   const answers = store.get(akey, null) || { ...(m.answers || {}) };
   const photos = examPhotos[id] || (examPhotos[id] = []);
   const res = Object.fromEntries((r?.results || []).map(x => [x.n, x]));
-  const back = `#/subject/${encodeURIComponent(s.name)}/exam`;
+  const back = `#/exams/${encodeURIComponent(s.name)}`;
   pane.innerHTML = `
-    <a class="crumb" href="${back}">${icon("chevronLeft")}All mock tests</a>
+    <a class="crumb" href="${back}">${icon("chevronLeft")}All ${esc(s.name)} exams and mock tests</a>
     <section class="panel paper-head">
       <h2 class="paper-title">${esc(p.title)}</h2>
       <div class="paper-facts"><span>${icon("clock")}${p.time_minutes} minutes</span><span>${plural(p.questions.length, "question")}</span><span>${p.total} marks</span>${
@@ -553,7 +552,7 @@ async function renderMock(s, id) {
            <details class="ms-peek" hidden><summary>Mark scheme</summary><div class="md">${md(q.mark_scheme)}</div></details>`}
         <div class="q-source">${esc(q.topic || "")}</div>
       </article>`; }).join("")}
-    ${marked ? `<div class="exam-end"><a class="btn" href="${back}">Back to mock tests</a></div>` : marking ? "" : `
+    ${marked ? `<div class="exam-end"><a class="btn" href="${back}">Back to Exams</a></div>` : marking ? "" : `
     <section class="panel exam-submit">
       <h3>Written on paper?</h3>
       <p class="muted small">Add photos of your working, like handing in the answer booklet. Write the question number next to each answer.</p>
@@ -1524,6 +1523,7 @@ async function route() {
     else if (page === "progress") renderProgress();
     else if (page === "files") await renderFilesCheck();
     else if (page === "review") await renderRepetition(a, b);
+    else if (page === "exams") await renderExams(a, b);
     else if (page === "profile") await renderProfile();
     else if (page === "settings") renderSettings();
     else if (page === "file") await renderFile(decodeURIComponent(a));
@@ -1541,7 +1541,7 @@ function navKeyFor(page, a) {
   if (page === "subject") return ["subject:" + a, a];
   if (page === "week") return ["program", a ? `Week ${a}` : "Programme"];
   if (page === "topic" || page === "learn") { const t = topicById(a); return t ? ["subject:" + t.subject, t.name] : ["today", "Today"]; }
-  const titles = { progress: "Progress", program: "Programme", files: "Files check", timetable: "Timetable", subjects: "Subjects", review: "Review", profile: "Profile", settings: "Settings" };
+  const titles = { progress: "Progress", program: "Programme", files: "Files check", timetable: "Timetable", subjects: "Subjects", review: "Review", exams: "Exams", profile: "Profile", settings: "Settings" };
   return [titles[page] ? page : "today", titles[page] || "Today"];
 }
 applyTheme();

@@ -997,6 +997,14 @@ a.fc-stat:hover { text-decoration: none; border-color: var(--rule-strong); }
 .exam-row .exam-field { margin-top: 0; }
 .exam-row .grow { flex: 1; }
 .exam-new > .faint { margin-top: 12px; }
+/* Exams tab: one panel per assessment */
+.assess { padding: 22px 24px; margin-bottom: 18px; }
+.assess > .row-meta { margin-bottom: 16px; }
+.assess .file-group { margin-top: 16px; }
+.assess > .faint { margin-top: 10px; }
+.as-note { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+.as-mocks-h { margin: 34px 0 14px; }
+@media (max-width: 640px) { .assess { padding: 18px 16px; } }
 .paper-head { padding: 24px 26px; margin: 12px 0 18px; }
 .paper-title { font: 700 22px/1.3 var(--font-display); }
 .paper-facts { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 10px 0 14px; color: var(--ink-2); font-size: 14px; font-weight: 600; }

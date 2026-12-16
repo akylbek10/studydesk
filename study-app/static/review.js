@@ -292,9 +292,9 @@ async function rvPapers(ex, st, me) {
       if (t.dataset.res) { await api("/api/repetition/papers/mark", { id: t.dataset.res, reserved: t.dataset.v === "1" }); }
       if (t.dataset.seen) { await api("/api/repetition/papers/mark", { id: t.dataset.seen, seen: true }); }
       if (t.dataset.final) {
-        if (!confirm("Sit this paper now, timed, in Exam prep? After that it is no longer kept for the final.")) return;
+        if (!confirm("Sit this paper now, timed, in Exams? After that it is no longer kept for the final.")) return;
         const m = await api("/api/repetition/papers/final", { id: t.dataset.final });
-        location.hash = `#/subject/${encodeURIComponent(m.subject)}/exam/${m.mock}`; return;
+        location.hash = `#/exams/${encodeURIComponent(m.subject)}/${m.mock}`; return;
       }
       rvPapers(ex, st, me);
     } catch (err) { toast(err.message); }

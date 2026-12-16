@@ -2156,15 +2156,16 @@ def exam_update(subject, mid, **fields):
         exam_save(subject, mocks)
 
 
-def exam_samples(subject):
-    """The subject's real papers, mark schemes and assessment spec: text files, plus scans (no text layer) as PDFs."""
+def exam_samples(subject, files=None):
+    """The subject's real papers, mark schemes and assessment spec: text files, plus scans (no text layer) as PDFs.
+    With files (one assessment's, from the Exams tab), only those."""
     seen, texts, scans = set(), [], []
     kept = rep_reserved_files()                 # a paper kept for the final never becomes a model for new mocks
-    for f in ALL_FILES:
+    for f in files or ALL_FILES:
         if not f.startswith(subject + "/") or f in kept:
             continue
         name = f.rsplit("/", 1)[-1].removesuffix(".txt")
-        if not (SPEC_NAME.search(name) or (PAPER_NAME.search(name) and not PAPER_SKIP.search(name))):
+        if not files and not (SPEC_NAME.search(name) or (PAPER_NAME.search(name) and not PAPER_SKIP.search(name))):
             continue
         try:
             raw = (TEXT / f).read_bytes()
@@ -2180,12 +2181,14 @@ def exam_samples(subject):
                 scans.append((name, o))
         else:
             texts.append((name, re.sub(r"\n{3,}", "\n\n", raw.decode(errors="ignore")).strip()))
+    if files and not texts and not scans:      # none of its files can be read: the subject's papers instead
+        return exam_samples(subject)
     first = lambda n: (not SPEC_NAME.search(n), "eos1" not in n.lower(), n)      # spec, then End of Semester 1 papers
     return sorted(texts, key=lambda x: first(x[0])), sorted(scans, key=lambda x: first(x[0]))[:4]
 
 
-def samples_parts(subject, only_ms=False, limit=220_000):
-    texts, scans = exam_samples(subject)
+def samples_parts(subject, only_ms=False, limit=220_000, files=None):
+    texts, scans = exam_samples(subject, files)
     body, total = "", 0
     for name, text in texts:
         if only_ms and not (MS_NAME.search(name) or SPEC_NAME.search(name)):
@@ -2222,9 +2225,9 @@ def next_exam(subject):
 def make_mock(subject, mid, o):
     AGY_PICK.models, AGY_PICK.timeout = MOCK_MODELS, MOCK_TIMEOUT
     try:
-        tids, _ = mock_topics(subject, o["topics"])
-        exam = next_exam(subject)
-        sample, names = samples_parts(subject)
+        tids = [t for t in o.get("scope") or [] if t in TOPICS] or mock_topics(subject, o["topics"])[0]
+        exam = {"name": o["name"]} if o.get("name") else next_exam(subject)
+        sample, names = samples_parts(subject, files=o.get("files"))
         per = max(8_000, min(40_000, 200_000 // max(1, len(tids))))
         topics_text = "".join(f"\n\n######## TOPIC: {topic_label(t)} ########" + topic_material(t, per) for t in tids)
         count = (f"exactly {o['count']} questions (numbered 1 to {o['count']}), with marks per question like the real test"
@@ -2234,7 +2237,11 @@ def make_mock(subject, mid, o):
             f"You are a senior {into()['programme']} examiner for {subject}. Write a NEW mock paper of "
             f"{(exam or {}).get('name') or 'the next ' + subject + ' test'} for a student, as close as possible to the "
             "real test: same front page, instructions, structure, question styles, mark allocation and mark scheme style.\n\n"
-            "STEP 1. Study the REAL FILES below very carefully (the student's own past papers, exemplars, mock papers, mark "
+            + (f"This is a PRACTICE VERSION of the student's {o.get('kind', '').lower() or 'assessment'} "
+               f"'{o['name']}'. The REAL FILES below are that assessment's own files (its paper or past papers, mark "
+               "scheme, instructions). Keep its format, number of questions, marks per question, difficulty and "
+               "topics exactly, but every question must be different.\n\n" if o.get("assessment") else "")
+            + "STEP 1. Study the REAL FILES below very carefully (the student's own past papers, exemplars, mock papers, mark "
             "schemes and the assessment spec; scanned papers are attached as PDFs). If papers for different tests are "
             "there (End of Semester 1 and final exams), copy the format of the test the student is taking next (named "
             "above). Note: the front page and instructions; how many questions and marks; how marks are spread across "
@@ -2333,7 +2340,7 @@ def mark_mock(subject, mid, answers, images):
     try:
         m = next(x for x in exam_load(subject) if x["id"] == mid)
         paper = m["paper"]
-        ms, _ = samples_parts(subject, only_ms=True, limit=120_000)
+        ms, _ = samples_parts(subject, only_ms=True, limit=120_000, files=(m.get("options") or {}).get("files"))
         typed = "\n\n".join(f"--- Question {q['n']} ({q['marks']} marks) ---\n{answers.get(str(q['n'])) or '(nothing typed)'}"
                             for q in paper["questions"])
         brief = (
@@ -2377,6 +2384,15 @@ def mark_mock(subject, mid, answers, images):
         exam_update(subject, mid, status="ready", step="", mark_error=str(e)[:300] or type(e).__name__)
 
 
+def mock_row(m):
+    """A mock test as a row of a list: no questions, answers or marks."""
+    paper, result = m.get("paper") or {}, m.get("result") or {}
+    return {k: m.get(k) for k in ("id", "created", "status", "step", "error", "mark_error", "topics", "model")} \
+        | {"options": {k: v for k, v in (m.get("options") or {}).items() if k != "files"},
+           "title": paper.get("title"), "questions": len(paper.get("questions", [])), "total": paper.get("total"),
+           "minutes": paper.get("time_minutes"), "score": result.get("score"), "pct": result.get("pct")}
+
+
 def exam_subject(b):
     s = b.get("subject")
     if s not in CONFIG["subjects"]:
@@ -2394,10 +2410,7 @@ def api_exam_list(b):
             m.update(status="error" if m["status"] == "writing" else "ready", step="",
                      **({"error": "Interrupted (Study Desk restarted). Write a new one."} if m["status"] == "writing"
                         else {"mark_error": "Marking was interrupted. Send it again."}))
-        out.append({k: m.get(k) for k in ("id", "created", "status", "step", "error", "mark_error", "options", "topics", "model")}
-                   | {"title": (m.get("paper") or {}).get("title"), "questions": len((m.get("paper") or {}).get("questions", [])),
-                      "total": (m.get("paper") or {}).get("total"), "minutes": (m.get("paper") or {}).get("time_minutes"),
-                      "score": (m.get("result") or {}).get("score"), "pct": (m.get("result") or {}).get("pct")})
+        out.append(mock_row(m))
     if fixed:
         with LOCK:
             exam_save(s, mocks)
@@ -2455,6 +2468,280 @@ def api_exam_delete(b):
     with LOCK:
         exam_save(s, [m for m in exam_load(s) if m["id"] != b.get("id")])
     return {"ok": True}
+
+
+# ---------- Exams tab: every assessment of a subject with its files, and practice versions of it ----------
+# Assessments come from Settings (exam dates) and from the course files: a folder or file named like a test
+# (EoS1, mid-term, formative, quiz, class test, coursework, mock...). File names decide first; the AI then merges
+# groups, links them to the Settings exams and finds dates, once per change of the file list (data/assessments.json).
+ASSESS_FOLDER = re.compile(r"\b(eos ?\d?|end of (semester|term|year)|mid[- ]?(term|semester)|formatives?|summatives?|"
+                           r"quiz(zes)?|q\d\d?|class ?tests?|progress tests?|in[- ]class tests?|tests?|exams?|examinations?|"
+                           r"mocks?|past papers?|coursework|cwk|assignments?|assessments?)\b", re.I)
+ASSESS_NOT = re.compile(r"\bexam(ination)? (paper )?(questions?|qs|style|practice|technique|skills)\b|worksheet|\bnotes?\b|"
+                        r"lecture|lesson|slides?|\bqs\b", re.I)
+ASSESS_CONTAINER = re.compile(r"\b(quiz(zes)?|tests?|exams?|assessments?|past papers?|papers?|formatives?|summatives?|"
+                              r"coursework|mocks?)\b", re.I)
+ASSESS_ROLES = ["paper", "mark_scheme", "exemplar", "brief", "feedback", "results"]
+ASSESS_ROLE_RE = [
+    ("feedback", re.compile(r"feedback|comments", re.I)),
+    ("results", re.compile(r"\bresults?\b|\bgrades?\b|\bscores?\b|marks? ?sheet for", re.I)),
+    ("exemplar", re.compile(r"exemplar|\bsamples?\b|model answer|example answer|student example", re.I)),
+    ("brief", re.compile(r"info(rmation)?( ?sheet)?|\bbrief\b|task ?sheet|instructions?|guidance|\bguide\b|definitions|"
+                         r"revision|checklist|specification|\bspec\b|requirements|topic list|what to revise", re.I)),
+    ("mark_scheme", re.compile(r"mark ?scheme|\bms\b|marking|rubric|criteria|answers?\b|solutions?", re.I)),
+]
+ASSESS_KINDS = [("End of semester test", re.compile(r"\beos ?\d?\b|end of (semester|term|year)", re.I)),
+                ("Mid-term", re.compile(r"mid[- ]?(term|semester)", re.I)),
+                ("Formative", re.compile(r"formative", re.I)),
+                ("Quiz", re.compile(r"quiz|^q\d", re.I)),
+                ("Coursework", re.compile(r"coursework|\bcwk\b|assignment|\breport\b|presentation", re.I)),
+                ("Class test", re.compile(r"class ?test|progress test|in[- ]class", re.I)),
+                ("Mock", re.compile(r"\bmock", re.I)),
+                ("Exam", re.compile(r"final|exam|summative|\btest\b", re.I))]
+ASSESS_SCHEMA = {"type": "object", "properties": {"assessments": {"type": "array", "items": {"type": "object", "properties": {
+    "name": {"type": "string"}, "kind": {"type": "string", "enum": [k for k, _ in ASSESS_KINDS] + ["Other"]},
+    "date": {"type": "string"}, "exam_id": {"type": "string"},
+    "files": {"type": "array", "items": {"type": "object", "properties": {
+        "n": {"type": "integer"}, "role": {"type": "string", "enum": ASSESS_ROLES}}, "required": ["n", "role"]}}},
+    "required": ["name", "kind", "files"]}},
+    "not_assessment": {"type": "array", "items": {"type": "integer"}}}, "required": ["assessments"]}
+ASSESS_LOCK = threading.Lock()
+
+
+def assess_clean(name):
+    """A folder or file name as a title: no leading numbers, no extension."""
+    name = re.sub(r"\.(pdf|docx?|pptx?|xlsx?|txt)$", "", name, flags=re.I)
+    name = re.sub(r"\.(pdf|docx?|pptx?|xlsx?)$", "", name, flags=re.I)
+    return re.sub(r"^\s*\d+[\s._-]+", "", name).strip() or name
+
+
+def assess_key(title):
+    """What two folders of the same test have in common: 'EoS1' and 'End of Semester 1 Past Papers' agree."""
+    k = title.lower()
+    k = re.sub(r"\beos ?(\d)", r"end of semester \1", k)
+    k = re.sub(r"\b(past papers?|papers?|20\d\d(-\d\d)?|\d\d-?\d\d|v\d+|intake \d+)\b", " ", k)
+    return re.sub(r"[^a-z0-9]+", " ", k).strip()
+
+
+def assess_stem(name):
+    """A file's own test name: 'Q01 Elasticity MS' -> 'Q01 Elasticity'."""
+    return re.sub(r"[\s_-]*(\bMS\b|mark ?scheme|answers?|solutions?|feedback|exemplar|sample \d*)\s*$", "",
+                  name, flags=re.I).strip() or name
+
+
+def assess_kind(text):
+    return next((k for k, rx in ASSESS_KINDS if rx.search(text)), "Other")
+
+
+def assess_role(name):
+    return next((r for r, rx in ASSESS_ROLE_RE if rx.search(name)), "paper")
+
+
+def assess_guess(subject):
+    """{path: (group title, role)} by names alone: the outermost folder named like a test (a bare container such as
+    'Quizzes' goes one level down); a loose file needs a test-like name of its own."""
+    out = {}
+    for f in ALL_FILES:
+        if not f.startswith(subject + "/"):
+            continue
+        parts = f.split("/")[1:]
+        folders, name = parts[:-1], assess_clean(parts[-1].removesuffix(".txt"))
+        title = None
+        for i, d in enumerate(folders):
+            d = assess_clean(d)
+            if not ASSESS_FOLDER.search(d) or ASSESS_NOT.search(d):
+                continue
+            rest = assess_key(ASSESS_CONTAINER.sub(" ", d))
+            if not rest and i + 1 < len(folders) and not re.fullmatch(r"[\d\s_-]+", assess_clean(folders[i + 1])):
+                title = assess_clean(folders[i + 1])            # 'Quizzes/Q01 SHC and Latent Heat': each quiz on its own
+            elif not rest:
+                title = assess_stem(name)                       # 'Quizzes/Quiz 3 MS.pdf': the file names its own quiz
+            else:
+                title = re.sub(r"\s*\bpast papers?\b", "", d, flags=re.I).strip() or d
+            break
+        if not title:
+            if not ASSESS_FOLDER.search(name) or ASSESS_NOT.search(name) or SPEC_NAME.search(name):
+                continue
+            title = assess_stem(name)
+        out[f] = (title, assess_role(name))
+    return out
+
+
+def assess_store():
+    return load("assessments.json", {})
+
+
+def assess_sig(subject, guess):
+    """Changes when the subject's test files or exam dates change: then the AI groups them again."""
+    exams = [(e.get("id"), e["name"], e["date"]) for e in progress().get("exams", []) if e.get("subject") == subject]
+    return hashlib.md5(json.dumps([sorted(guess), exams]).encode()).hexdigest()
+
+
+def assess_sort(subject):
+    """One AI read of the subject's test files: merge groups, link Settings exams, read dates. Remembered until the
+    file list or the exams change."""
+    with ASSESS_LOCK:
+        guess = assess_guess(subject)
+        exams = [e for e in progress().get("exams", []) if e.get("subject") == subject]
+        sig = assess_sig(subject, guess)
+        if assess_store().get(subject, {}).get("sig") == sig or not guess:
+            return
+        files = sorted(guess, key=lambda f: (guess[f][0], f))
+        listing = []
+        for n, f in enumerate(files, 1):
+            try:
+                begins = re.sub(r"\s+", " ", (TEXT / f).read_text(errors="ignore"))[:300]
+            except OSError:
+                begins = ""
+            listing.append(f"{n}. {f.removesuffix('.txt')}  [guess: {guess[f][0]} / {guess[f][1]}]\n   begins: {begins}")
+        prompt = (
+            f"These {subject} course files look like they belong to the student's assessments (tests, exams, quizzes, "
+            "formative assessments, mid-terms, end of semester tests, coursework). Group them into assessments, one per "
+            "real assessment the student sits or hands in. Past papers of the same test from different years belong to "
+            "that ONE test (for example every End of Semester 1 past paper and its revision sheets go into 'End of "
+            "Semester 1 test'). Each quiz or class test is its own assessment. For every file give its role: paper "
+            "(the questions or a past paper), mark_scheme (mark scheme, answers, marking sheet or rubric), exemplar "
+            "(sample or model answers), brief (instructions, task sheet, information, revision list), feedback, results. "
+            "Leave out files that are not about an assessment (lecture notes, topic worksheets) by listing them in "
+            "not_assessment.\n"
+            "name: a short clear title like the teachers use (for example 'End of Semester 1 test', 'Quiz 2: Elasticity', "
+            "'Coursework 1: Internal resistance'). kind: one of the given kinds. date: the date the student sits it or "
+            "hands it in, YYYY-MM-DD, ONLY if a file name or text says it (else \"\"); past papers' years are not dates. "
+            "exam_id: if the assessment is one of the student's exams below, its id, else \"\".\n\n"
+            "THE STUDENT'S EXAMS (from their settings):\n"
+            + ("\n".join(f"- id {e.get('id')}: {e['name']}, {e['date']}" for e in exams) or "none")
+            + "\n\nFILES (with a guess from the names):\n" + "\n".join(listing))
+        out = gemini([{"role": "user", "parts": [{"text": prompt}]}], None, ASSESS_SCHEMA, 0.1, think=False)
+        ids = {e.get("id") for e in exams}
+        groups, placed = [], {}
+        for a in out.get("assessments", []):
+            fl = [(x["n"], x.get("role")) for x in a.get("files", []) if isinstance(x.get("n"), int) and 1 <= x["n"] <= len(files)]
+            date_ = a.get("date") if re.fullmatch(r"\d{4}-\d{2}-\d{2}", a.get("date") or "") else ""
+            g = {"name": str(a.get("name") or "")[:90], "kind": a.get("kind") or "Other", "date": date_,
+                 "exam_id": a.get("exam_id") if a.get("exam_id") in ids else ""}
+            if not g["name"] or not (fl or g["exam_id"]):
+                continue
+            for n, role in fl:
+                placed[files[n - 1]] = [len(groups), role if role in ASSESS_ROLES else guess[files[n - 1]][1]]
+            groups.append(g)
+        dropped = [files[n - 1] for n in out.get("not_assessment", []) if isinstance(n, int) and 1 <= n <= len(files)
+                   and files[n - 1] not in placed]
+        with LOCK:
+            st = assess_store()
+            st[subject] = {"sig": sig, "at": today(), "groups": groups, "files": placed, "dropped": dropped}
+            save("assessments.json", st)
+
+
+def assess_list(subject):
+    """The subject's assessments, dated ones first by date, each with its files by role and its practice versions."""
+    guess = assess_guess(subject)
+    exams = [e for e in progress().get("exams", []) if e.get("subject") == subject]
+    mem = assess_store().get(subject) or {}
+    groups = {}                                         # key -> assessment
+
+    def group(key, **base):
+        return groups.setdefault(key, {"id": "as-" + hashlib.md5(f"{subject}|{key}".encode()).hexdigest()[:10],
+                                       "name": "", "kind": "Other", "date": "", "exam_id": "", "files": [], **base})
+
+    for e in exams:
+        group("exam:" + (e.get("id") or e["name"]), id=e.get("id") or "as-" + hashlib.md5(e["name"].encode()).hexdigest()[:10],
+              name=e["name"], kind=assess_kind(e["name"]) if assess_kind(e["name"]) != "Other" else "Exam",
+              date=e["date"], exam_id=e.get("id") or "", settings=True)
+    ai_groups = mem.get("groups") or []
+    for f, (title, role) in guess.items():
+        if f in (mem.get("dropped") or []):
+            continue
+        hit = (mem.get("files") or {}).get(f)
+        if hit and hit[0] < len(ai_groups):
+            g = ai_groups[hit[0]]
+            if g.get("exam_id") and any(e.get("id") == g["exam_id"] for e in exams):
+                a = groups["exam:" + g["exam_id"]]
+            else:
+                a = group("ai:" + assess_key(g["name"]), name=g["name"], kind=g["kind"], date=g.get("date") or "")
+            role = hit[1]
+        else:
+            k = assess_key(title)
+            linked = next((e for e in exams if k and (k in assess_key(e["name"]) or assess_key(e["name"]) in k)), None)
+            a = groups["exam:" + (linked.get("id") or linked["name"])] if linked else \
+                group("name:" + k, name=title, kind=assess_kind(title) if assess_kind(title) != "Other" else assess_kind(f))
+        a["files"].append({"path": f, "role": role})
+    kept = rep_reserved_files()
+    mocks = exam_load(subject)
+    smap = sorted_map()
+    out = []
+    for a in groups.values():
+        a["files"] = [{**x, "name": x["path"].rsplit("/", 1)[-1].removesuffix(".txt"),
+                       "folder": " / ".join(assess_clean(d) for d in x["path"].split("/")[1:-1]),
+                       "original": bool(original_for(x["path"])), "kept": x["path"] in kept}
+                      for x in sorted(a["files"], key=lambda x: (ASSESS_ROLES.index(x["role"]), x["path"]))]
+        tops = {topic_of(x["path"], smap)[0] for x in a["files"]}
+        for x in a["files"]:                        # a past paper the Review plan analysed: the topics its questions test
+            if x["role"] == "paper":
+                for q in load(rep_file("papers", rep_paper_id(x["path"])), {}).get("questions", []):
+                    tops.update(t["id"] for t in q.get("topics", []))
+        a["topics"] = sorted(tops & set(TOPICS))
+        a["practice"] = [mock_row(m) for m in mocks if (m.get("options") or {}).get("assessment") == a["id"]]
+        a["can_practise"] = a["kind"] != "Coursework" and (bool(a["files"]) or bool(a.get("settings")))
+        out.append(a)
+    def order(a):                                   # coming up by date, then past ones (latest first), then undated
+        d = a["date"]
+        if d and d >= today():
+            return (0, d, "")
+        return (1, -date.fromisoformat(d).toordinal(), "") if d else (2, 0, a["name"].lower())
+    out.sort(key=order)
+    return out, mem
+
+
+def api_assess_list(b):
+    s = exam_subject(b)
+    items, mem = assess_list(s)
+    guess = assess_guess(s)
+    stale = bool(guess) and mem.get("sig") != assess_sig(s, guess)
+    job = JOBS.get("assess:" + s) or {}
+    if stale and ai_ready() and job.get("state") != "running" and not (job.get("state") == "error" and b.get("auto")):
+        run_job("assess:" + s, assess_sort, s)
+        job = JOBS["assess:" + s]
+    return {"assessments": items, "ai": ai_ready(), "sorted_at": mem.get("at"), "stale": stale,
+            "job": {k: job.get(k) for k in ("state", "error")} if job else None}
+
+
+def api_assess_sort(b):
+    s = exam_subject(b)
+    if not ai_ready():
+        raise GeminiError("Connect an AI first (Settings → AI engine).")
+    with LOCK:
+        st = assess_store()
+        st.pop(s, None)
+        save("assessments.json", st)
+    run_job("assess:" + s, assess_sort, s)
+    return {"started": True}
+
+
+def api_assess_practice(b):
+    """A practice version of one assessment: a new paper like it (format, marks, difficulty, topics) from its own
+    files, never from files kept for the final. Written and marked by the mock-test engine."""
+    s = exam_subject(b)
+    if HOSTED:
+        raise GeminiError(MAC_ONLY)
+    a = next((x for x in assess_list(s)[0] if x["id"] == b.get("id")), None)
+    if not a or not a["can_practise"]:
+        raise ValueError("This assessment can't have a practice version.")
+    files = [x["path"] for x in a["files"] if not x["kept"] and x["role"] in ("paper", "mark_scheme", "exemplar", "brief")]
+    tids = a["topics"]
+    if not tids and a["date"]:                  # nothing sorted to a topic: everything taught before it
+        tids = [t for t, v in TOPICS.items() if v["subject"] == s and (v.get("start") or "") <= a["date"]]
+    o = {"topics": [], "count": 0, "difficulty": b.get("difficulty") if b.get("difficulty") in MOCK_DIFF else "real",
+         "assessment": a["id"], "name": a["name"], "kind": a["kind"], "files": files or None, "scope": tids[:30]}
+    with LOCK:
+        mocks = exam_load(s)
+        if sum(m["status"] in ("writing", "marking") for m in mocks) >= 2:
+            raise ValueError("Two papers are already being written or marked. Wait for one to finish.")
+        mid = uuid.uuid4().hex[:10]
+        mocks.insert(0, {"id": mid, "created": datetime.now().isoformat(timespec="minutes"), "status": "writing",
+                         "step": f"Reading the {a['name']} files", "options": o, "started": time.time()})
+        exam_save(s, mocks)
+    threading.Thread(target=make_mock, args=(s, mid, o), daemon=True).start()
+    return {"id": mid}
 
 
 def api_practice_generate(b):
@@ -7785,6 +8072,9 @@ ROUTES = {
     ("POST", "/api/exam/generate"): api_exam_generate,
     ("POST", "/api/exam/mark"): api_exam_mark,
     ("POST", "/api/exam/delete"): api_exam_delete,
+    ("POST", "/api/assessments/list"): api_assess_list,
+    ("POST", "/api/assessments/sort"): api_assess_sort,
+    ("POST", "/api/assessments/practice"): api_assess_practice,
     ("POST", "/api/insights"): api_insights,
     ("POST", "/api/practice/generate"): api_practice_generate,
     ("POST", "/api/practice/mark"): api_practice_mark,
@@ -7816,7 +8106,7 @@ TYPES = {".html": "text/html", ".css": "text/css", ".js": "text/javascript", ".s
 MAC_ROUTES = {api_ai_provider, api_ai_cli, api_ai_engine, api_ai_rebuild, api_file_view, api_work_save, api_file_open, api_agent, api_compass, api_handoff, api_handoff_result,
               api_handoff_open, api_files_sort, api_files_assign, api_files_check, api_sync_start, api_settings,
               api_class_start, api_class_stop, api_class_redo, api_class_delete, api_setup_name, api_setup_centre, api_uninstall, api_setup_agy,
-              api_rep_prepare, api_rep_mark, api_rep_papers_analyse, api_rep_papers_final, api_rep_answer,
+              api_rep_prepare, api_rep_mark, api_rep_papers_analyse, api_rep_papers_final, api_rep_answer, api_assess_sort,
               api_setup_courses, api_setup_programme, api_setup_done, api_compass_connect, api_update, api_timetable_image,
               api_compass_push, api_compass_helper, api_onedrive, api_outlook, api_compass_file,
               api_assistant_attach}
